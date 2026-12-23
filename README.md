@@ -4,7 +4,7 @@ A small app for a friend group: post an idea → friends tap **I'm in** → pick
 
 **What works now (prototype v3)**
 - Sign in, then join the club with an invite code
-- Post ideas with a "when" and how many people it takes
+- Post ideas with a rough "when" or a certain date (time optional), and how many people it takes
 - **Choose who sees it:** everyone in the club, or specific people. People who aren't picked never see the idea.
 - **Private saved groups** ("Hiking crew") to pick people quickly. Only you can see your groups.
 - **Pick a time:** whoever posted the idea adds one time to schedule it, or several to run a quick poll. Friends tick the times that work; the poster taps "Pick this."
@@ -47,6 +47,8 @@ plans/{planId}                   { title, details, when, minPeople,
 plans/{planId}/photos/{photoId}  { by, at, thumb }                ← small preview; the file is in Storage at photos/{planId}/{photoId}
 uploads/{uid}                    { start, count, lastId, lastAt } ← daily photo limit
 ```
+
+An idea's `when` is a rough phrase ("This month") or a picked date ("2027-01-16" or "2027-01-16T19:00").
 
 Known prototype limits:
 - An idea for "Choose people" keeps the list it was posted with. Adding someone to a saved group later doesn't add them to ideas you already posted.

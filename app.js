@@ -15,7 +15,7 @@ const api = createBackend(firebaseConfig);
 const PHOTOS_ON = DEMO || false;
 
 // ── App state ───────────────────────────────────────────────
-const freshDraft = () => ({ title: "", details: "", when: "This month", minPeople: 3, audience: "everyone", picked: new Set() });
+const freshDraft = () => ({ title: "", details: "", when: "This month", dated: false, date: "", time: "", minPeople: 3, audience: "everyone", picked: new Set() });
 const S = {
   user: undefined,       // signed-in account (undefined = still checking)
   member: null,          // this person's club membership (undefined = still checking)
@@ -62,6 +62,20 @@ function timeAgo(ms) {
 const fmtDay = (ms) => new Date(ms).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
 const fmtTime = (ms) => new Date(ms).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 const fmtWhen = (ms) => `${fmtDay(ms)} · ${fmtTime(ms)}`;
+
+// An idea's "when" is a rough phrase ("This month"), or a date someone picked,
+// saved as "2027-01-16" or "2027-01-16T19:00".
+function ideaDate(when) {
+  const m = /^(\d{4}-\d\d-\d\d)(?:T(\d\d:\d\d))?$/.exec(when || "");
+  return m && { date: m[1], time: m[2] || "", ms: new Date(`${m[1]}T${m[2] || "23:59"}`).getTime() };
+}
+function whenChip(when) {
+  if (!when) return "";
+  const d = ideaDate(when);
+  if (!d) return `<span class="when-chip">${esc(when)}</span>`;
+  const passed = d.ms < Date.now();
+  return `<span class="when-chip ${passed ? "muted" : ""}">${passed ? "Was " : ""}${d.time ? fmtWhen(d.ms) : fmtDay(d.ms)}</span>`;
+}
 
 const FACE_COLORS = ["#E8613C", "#2F7A5B", "#7B5EA7", "#D08A1E", "#2F6E9E", "#B5466B", "#4C8C3A", "#8A5A44"];
 function faceColor(uid) {
@@ -172,6 +186,7 @@ api.onUser(async (u) => {
   try { S.member = await api.getMembership(u.uid); } catch (e) { S.member = null; }
   if (S.member) startWatching();
   render();
+  if (S.member && PREVIEW_GUIDE) openSheet("install");
 });
 
 function startWatching() {
@@ -352,7 +367,7 @@ function ideaCard(p) {
     <article class="card ${ready ? "ready" : ""}" data-plan="${esc(p.id)}">
       <div class="card-head">
         <h3>${esc(p.title)}</h3>
-        ${p.when ? `<span class="when-chip">${esc(p.when)}</span>` : ""}
+        ${whenChip(p.when)}
       </div>
       ${p.details ? `<p class="details">${esc(p.details)}</p>` : ""}
       <div class="meta">Posted by ${mine ? "you" : esc(nameOf(p.createdBy))} · ${timeAgo(p.createdAt)} · ${audienceLabel(p)}</div>
@@ -666,14 +681,23 @@ viewer.addEventListener("click", async (e) => {
   catch (ex) { viewer.close(); toast(friendlyError(ex)); }
 });
 
+// Which phone and browser, for the "add to home screen" help.
+// Add ?iphone-guide to the address to see the iPhone version on any device.
+const PREVIEW_GUIDE = new URLSearchParams(location.search).has("iphone-guide");
+const UA = navigator.userAgent;
+const IOS = PREVIEW_GUIDE || /iphone|ipad|ipod/i.test(UA) || (/macintosh/i.test(UA) && navigator.maxTouchPoints > 1);
+const IOS_OTHER_BROWSER = IOS && !PREVIEW_GUIDE
+  && (/CriOS|FxiOS|EdgiOS|OPiOS|DuckDuckGo|GSA\/|Instagram|FBAN|FBAV|Snapchat|Line\//.test(UA) || !/Safari\//.test(UA));
+const SAFARI = PREVIEW_GUIDE ? 27 : Number((UA.match(/Version\/(\d+)/) || [])[1] || 0);
+const isInstalled = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone;
+
 function installTip() {
-  const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone;
-  if (standalone || S.installTipHidden) return "";
-  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
-  const msg = S.installPrompt
-    ? `Add Nice Club to your home screen. <button class="link-btn" style="color:var(--accent);font-weight:700" data-action="install">Install</button>`
-    : ios
-      ? `Add Nice Club to your home screen: tap <b>Share</b> <span aria-hidden="true">⬆︎</span>, then <b>Add to Home Screen</b>.`
+  if ((isInstalled() || S.installTipHidden) && !PREVIEW_GUIDE) return "";
+  const go = (action, label) => `<button class="link-btn" style="color:var(--accent);font-weight:700" data-action="${action}">${label}</button>`;
+  const msg = IOS
+    ? `Add Nice Club to your home screen. ${go("install-guide", "Show me how")}`
+    : S.installPrompt
+      ? `Add Nice Club to your home screen. ${go("install", "Install")}`
       : `Add Nice Club to your home screen: open the browser menu <b>⋮</b>, then <b>Add to Home screen</b> or <b>Install app</b>.`;
   return `<div class="install-tip"><span>📲</span><p>${msg}</p>
     <button data-action="hide-tip" aria-label="Dismiss">×</button></div>`;
@@ -683,7 +707,7 @@ function installTip() {
 const sheet = document.createElement("dialog");
 sheet.className = "sheet";
 document.body.appendChild(sheet);
-let sheetKind = null;     // "idea" | "event" | "plan" | "profile" | "who"
+let sheetKind = null;     // "idea" | "event" | "plan" | "profile" | "who" | "install"
 let whoPlan = null;       // for the "who's going" list
 let planDraft = null;     // for the "pick a time" sheet
 let eventDraft = null;    // for the "post an event" / "edit event" sheet
@@ -731,9 +755,15 @@ function renderIdeaSheet() {
         <input class="input" name="title" maxlength="100" placeholder="Hike sometime this month?" value="${esc(d.title)}" required></label>
       <label class="field"><span>Details <small>(optional)</small></span>
         <textarea class="input" name="details" maxlength="1000" placeholder="Where, what to bring, any ideas…">${esc(d.details)}</textarea></label>
-      <div class="field"><span>Roughly when?</span>
+      <div class="field"><span>When?</span>
         <div class="chips">${WHEN_OPTIONS.map((w) =>
-          `<button type="button" class="chip" data-sheet="when" data-val="${w}" aria-pressed="${d.when === w}">${w}</button>`).join("")}</div></div>
+          `<button type="button" class="chip" data-sheet="when" data-val="${w}" aria-pressed="${!d.dated && d.when === w}">${w}</button>`).join("")}
+          <button type="button" class="chip" data-sheet="dated" aria-pressed="${d.dated}">📅 A certain date</button></div>
+        ${d.dated ? `<div class="date-row">
+            <label><small>Date</small><input class="input" type="date" name="date" value="${esc(d.date)}"></label>
+            <label><small>Time (optional)</small><input class="input" type="time" name="time" value="${esc(d.time)}"></label>
+          </div>
+          <p class="hint" style="margin:8px 0 0">It stays an idea until you schedule it.</p>` : ""}</div>
       <div class="field"><span>How many people to make it happen? <small>(including you)</small></span>
         <div class="stepper">
           <button type="button" data-sheet="step" data-val="-1" aria-label="Fewer">−</button>
@@ -804,6 +834,7 @@ function renderPlanSheet() {
     <form class="sheet-body" id="plan-form" novalidate>
       ${sheetHead("Pick a time")}
       <p class="hint" style="margin:-8px 0 14px">for <b>${esc(p.title)}</b>. Add one time to schedule it now, or a few to let people vote.</p>
+      ${planDraft.checkTime ? `<p class="hint" style="margin:-6px 0 14px">Your idea had a date but no time, so this starts at noon. <b>Set the right time below.</b></p>` : ""}
       <div class="field"><span>Time options</span>
         ${planDraft.options.map((o, i) => `
           <div class="time-row">
@@ -856,9 +887,50 @@ function renderWhoSheet() {
     </div>`;
 }
 
+// Add to home screen, with a picture for each step (iPhone and iPad).
+// Safari moved these buttons in versions 26 and 27, so the first steps differ.
+const SHARE_ICON = `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3M8 7l4-4 4 4M7 11H5v10h14V11h-2"/></svg>`;
+const PLUS_ICON = `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="M12 8v8M8 12h8"/></svg>`;
+const MENU_ICON = `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>`;
+function renderInstallSheet() {
+  const site = `<span class="pic-url">${esc(location.host)}</span>`;
+  const row = (label, icon) => `<div class="pic"><div class="pic-row tap"><span>${label}</span>${icon}</div></div>`;
+  const steps = [];
+  if (IOS_OTHER_BROWSER) {
+    steps.push([`Open this page in <b>Safari</b>. Copy the link, then paste it into Safari's address bar.`,
+      `<button type="button" class="small-btn primary" data-sheet="copy-link">Copy link</button>`]);
+    steps.push([`Sign in there. This guide will be waiting under <b>Show me how</b>.`, ""]);
+  } else {
+    if (SAFARI >= 27) {
+      steps.push([`Tap the <b>three lines</b> in Safari's address bar. If you can't see them, tap the address first.`,
+        `<div class="pic"><div class="pic-bar"><i class="tap">${MENU_ICON}</i>${site}</div></div>`]);
+      steps.push([`Tap <b>Share</b>.`, row("Share", SHARE_ICON)]);
+    } else if (SAFARI === 26) {
+      steps.push([`Tap <b>•••</b> next to Safari's address bar. If you see a Share button instead, skip to step 2.`,
+        `<div class="pic"><div class="pic-bar">${site}<i class="tap">•••</i></div></div>`]);
+      steps.push([`Tap <b>Share</b>.`, row("Share", SHARE_ICON)]);
+    } else {
+      steps.push([`Tap the <b>Share</b> button in Safari.`,
+        `<div class="pic"><div class="pic-bar">${site}<i class="tap">${SHARE_ICON}</i></div></div>`]);
+    }
+    steps.push([SAFARI >= 26 ? `Tap <b>View More</b>, then <b>Add to Home Screen</b>.` : `Scroll down and tap <b>Add to Home Screen</b>.`,
+      row("Add to Home Screen", PLUS_ICON)]);
+    steps.push([`${SAFARI >= 26 ? `Leave <b>Open as Web App</b> on, then tap` : "Tap"} <b>Add</b>.`,
+      `<div class="pic"><div class="pic-row"><img src="icons/apple-touch-icon.png" alt="" width="36" height="36"><span>Nice Club</span><b class="tap pic-add">Add</b></div></div>`]);
+    steps.push([`Open Nice Club from its new icon. You may need to sign in once more, with the same account.`, ""]);
+  }
+  sheet.innerHTML = `
+    <div class="sheet-body">
+      ${sheetHead("Put Nice Club on your phone")}
+      <p class="hint" style="margin:-8px 0 6px">It takes about a minute, and then it opens like any other app.</p>
+      <ol class="guide">${steps.map(([text, pic]) => `<li><div><p>${text}</p>${pic}</div></li>`).join("")}</ol>
+      <button type="button" class="btn secondary" data-sheet="close">Close</button>
+    </div>`;
+}
+
 function openSheet(kind) {
   sheetKind = kind;
-  ({ idea: renderIdeaSheet, event: renderEventSheet, plan: renderPlanSheet, profile: renderProfileSheet, who: renderWhoSheet })[kind]();
+  ({ idea: renderIdeaSheet, event: renderEventSheet, plan: renderPlanSheet, profile: renderProfileSheet, who: renderWhoSheet, install: renderInstallSheet })[kind]();
   if (!sheet.open) sheet.showModal();
 }
 function rerenderSheet() {
@@ -881,7 +953,12 @@ sheet.addEventListener("click", async (e) => {
   const d = sheetKind === "event" ? eventDraft : S.draft;
   switch (el.dataset.sheet) {
     case "close": sheet.close(); break;
-    case "when": d.when = val; rerenderSheet(); break;
+    case "copy-link":
+      try { await navigator.clipboard.writeText(location.origin + location.pathname); el.textContent = "Copied ✓"; }
+      catch (ex) { el.outerHTML = `<input class="input" readonly value="${esc(location.origin + location.pathname)}">`; }
+      break;
+    case "when": d.when = val; d.dated = false; rerenderSheet(); break;
+    case "dated": d.dated = true; rerenderSheet(); break;
     case "step": d.minPeople = Math.min(40, Math.max(2, d.minPeople + Number(val))); rerenderSheet(); break;
     case "audience": d.audience = val; rerenderSheet(); break;
     case "person": d.picked.has(val) ? d.picked.delete(val) : d.picked.add(val); rerenderSheet(); break;
@@ -914,6 +991,8 @@ sheet.addEventListener("input", (e) => {
   const t = e.target;
   if (sheetKind === "idea" && t.name === "title") S.draft.title = t.value;
   if (sheetKind === "idea" && t.name === "details") S.draft.details = t.value;
+  if (sheetKind === "idea" && t.name === "date") S.draft.date = t.value;
+  if (sheetKind === "idea" && t.name === "time") S.draft.time = t.value;
   if (sheetKind === "event") {
     if (t.name === "title") eventDraft.title = t.value;
     if (t.name === "details") eventDraft.details = t.value;
@@ -934,6 +1013,8 @@ sheet.addEventListener("input", (e) => {
 sheet.addEventListener("change", (e) => {
   if (sheetKind === "plan" && e.target.name === "duration") planDraft.durationMins = Number(e.target.value);
   if (sheetKind === "event" && e.target.name === "duration") eventDraft.durationMins = Number(e.target.value);
+  if (sheetKind === "idea" && e.target.name === "date") S.draft.date = e.target.value;
+  if (sheetKind === "idea" && e.target.name === "time") S.draft.time = e.target.value;
   if (sheetKind === "event" && e.target.name === "start") eventDraft.value = e.target.value;
 });
 
@@ -946,11 +1027,14 @@ sheet.addEventListener("submit", async (e) => {
     const d = S.draft;
     const title = d.title.trim();
     if (!title) return sheetError("Give your idea a short title.");
+    if (d.dated && !d.date) return sheetError("Pick a date, or choose a rough time instead.");
+    const when = d.dated ? d.date + (d.time ? `T${d.time}` : "") : d.when;
+    if (d.dated && ideaDate(when).ms < Date.now()) return sheetError("That date is in the past.");
     if (d.audience === "people" && !d.picked.size) return sheetError("Pick at least one person, or choose Everyone.");
     btn.disabled = true;
     try {
       await api.createPlan(uid, {
-        title, details: d.details.trim(), when: d.when, minPeople: d.minPeople,
+        title, details: d.details.trim(), when, minPeople: d.minPeople,
         audience: d.audience,
         visibleTo: d.audience === "people" ? [uid, ...d.picked] : [uid]
       });
@@ -1037,6 +1121,13 @@ $app.addEventListener("click", async (e) => {
     case "edit-event": if (p) { eventDraft = eventDraftFrom(p); openSheet("event"); } break;
     case "plan-it":
       planDraft = { planId: id, options: [blankOption()], location: "", durationMins: 120 };
+      if (ideaDate(p?.when)) {   // start from the date on the idea
+        const { date, time, ms } = ideaDate(p.when);
+        if (ms > Date.now()) {
+          planDraft.options[0].value = `${date}T${time || "12:00"}`;
+          planDraft.checkTime = !time;
+        }
+      }
       openSheet("plan");
       break;
     case "tab":
@@ -1057,6 +1148,7 @@ $app.addEventListener("click", async (e) => {
     case "view-photo": viewPhoto(el.dataset.photo); break;
     case "reset-demo": api.resetDemo(); toast("Demo data reset"); break;
     case "hide-tip": S.installTipHidden = true; writeLocal("nice-install-tip-hidden", "1"); render(); break;
+    case "install-guide": openSheet("install"); break;
     case "install":
       if (S.installPrompt) { S.installPrompt.prompt(); S.installPrompt = null; render(); }
       break;
@@ -1114,6 +1206,7 @@ $app.addEventListener("click", async (e) => {
 $app.addEventListener("submit", async (e) => {
   e.preventDefault();
   const f = e.target;
+  let justJoined = false;
   if (f.id === "auth-form") {
     const email = f.email.value.trim(), password = f.password.value;
     const name = f.name ? f.name.value.trim() : "";
@@ -1135,6 +1228,7 @@ $app.addEventListener("submit", async (e) => {
       writeLocal("nice-invite", code);
       S.member = await api.getMembership(S.user.uid);
       startWatching();
+      justJoined = true;
       toast(`Welcome to the club, ${name}! 👋`);
     } catch (ex) {
       S.joinError = String(ex?.code || "").includes("permission-denied")
@@ -1142,6 +1236,7 @@ $app.addEventListener("submit", async (e) => {
         : friendlyError(ex);
     }
     S.busy = false; render();
+    if (justJoined && IOS && !isInstalled()) openSheet("install");
   }
 });
 
