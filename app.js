@@ -1,6 +1,7 @@
 // This Is Nice Social Club — app screens and behavior.
-// Prototype v2: ideas with "I'm in", choosing who sees an idea (everyone or
-// picked people, with private saved groups), time polls, scheduled events,
+// Prototype v3: ideas with "I'm in", choosing who sees an idea (everyone or
+// picked people, with private saved groups), time polls, scheduled events
+// (made from an idea or posted directly, and editable by whoever posted them),
 // and "Add to calendar" for iPhone and Google Calendar.
 
 import { firebaseConfig } from "./firebase-config.js";
@@ -262,6 +263,7 @@ function renderMain() {
       ${S.tab === "ideas" ? ideasTab() : S.tab === "events" ? eventsTab() : placeholderTab()}
     </div>
     ${S.tab === "ideas" ? `<button class="fab" data-action="new-idea"><span>+</span> Post an idea</button>` : ""}
+    ${S.tab === "events" ? `<button class="fab" data-action="new-event"><span>+</span> Post an event</button>` : ""}
     <nav class="nav"><div class="nav-inner">
       ${navBtn("ideas", "💡", "Ideas")}
       ${navBtn("events", "📅", "Events", pollsForMe)}
@@ -352,7 +354,7 @@ function eventsTab() {
   if (!S.plansLoaded) return html + `<p class="empty">Loading…</p>`;
   if (!polls.length && !upcoming.length && !past.length) {
     return html + `<div class="empty"><div class="big">📅</div><h2>Nothing scheduled yet</h2>
-      <p>When an idea gets enough people, whoever posted it picks a time and it shows up here.</p></div>`;
+      <p>Already have a plan? Post it as an event. Ideas also show up here once a time is picked.</p></div>`;
   }
   if (polls.length) html += `<h3 class="subhead">Picking a time</h3>` + polls.map(pollCard).join("");
   if (upcoming.length) html += `<h3 class="subhead">Coming up</h3>` + upcoming.map(eventCard).join("");
@@ -429,7 +431,8 @@ function eventCard(p) {
         </div>` : ""}
       <div class="owner-row">
         <span class="meta" style="margin:0">${audienceLabel(p)}</span>
-        ${mine ? deleteButton(p, "Cancel event") : ""}
+        ${mine ? `<span class="owner-actions">${deleteButton(p, "Cancel event")}
+          <button class="small-btn" data-action="edit-event" data-id="${esc(p.id)}">✏️ Edit</button></span>` : ""}
       </div>
     </article>`;
 }
@@ -465,36 +468,20 @@ function installTip() {
 const sheet = document.createElement("dialog");
 sheet.className = "sheet";
 document.body.appendChild(sheet);
-let sheetKind = null;     // "idea" | "plan" | "profile"
+let sheetKind = null;     // "idea" | "event" | "plan" | "profile"
 let planDraft = null;     // for the "pick a time" sheet
+let eventDraft = null;    // for the "post an event" / "edit event" sheet
 
 function sheetHead(title) {
   return `<div class="sheet-head"><h2>${title}</h2>
     <button type="button" class="x" data-sheet="close" aria-label="Close">×</button></div>`;
 }
 
-// Post an idea
-function renderIdeaSheet() {
-  const d = S.draft;
+// "Who's it for?" picker, shared by the idea and event sheets.
+function audienceField(d, noun) {
   const others = otherMembers();
   const picking = d.audience === "people";
-  sheet.innerHTML = `
-    <form class="sheet-body" id="idea-form" novalidate>
-      ${sheetHead("Post an idea")}
-      <label class="field"><span>What do you want to do?</span>
-        <input class="input" name="title" maxlength="100" placeholder="Hike sometime this month?" value="${esc(d.title)}" required></label>
-      <label class="field"><span>Details <small>(optional)</small></span>
-        <textarea class="input" name="details" maxlength="1000" placeholder="Where, what to bring, any ideas…">${esc(d.details)}</textarea></label>
-      <div class="field"><span>Roughly when?</span>
-        <div class="chips">${WHEN_OPTIONS.map((w) =>
-          `<button type="button" class="chip" data-sheet="when" data-val="${w}" aria-pressed="${d.when === w}">${w}</button>`).join("")}</div></div>
-      <div class="field"><span>How many people to make it happen? <small>(including you)</small></span>
-        <div class="stepper">
-          <button type="button" data-sheet="step" data-val="-1" aria-label="Fewer">−</button>
-          <output>${d.minPeople}</output>
-          <button type="button" data-sheet="step" data-val="1" aria-label="More">+</button>
-        </div></div>
-      <div class="field"><span>Who's it for?</span>
+  return `<div class="field"><span>Who's it for?</span>
         <div class="seg">
           <button type="button" data-sheet="audience" data-val="everyone" aria-pressed="${!picking}">🌍 Everyone</button>
           <button type="button" data-sheet="audience" data-val="people" aria-pressed="${picking}">🔒 Choose people</button>
@@ -514,10 +501,80 @@ function renderIdeaSheet() {
               <input class="input" id="group-name" maxlength="40" placeholder="Name this list, e.g. Hiking crew">
               <button type="button" class="small-btn" data-sheet="save-group">Save as group</button></div>
               <p class="hint" style="margin:6px 0 0">Groups are private. Only you can see them.</p>` : ""}
-          </div>` : `<p class="hint" style="margin:8px 0 0">Everyone in the club will see this idea.</p>`}
-      </div>
+          </div>` : `<p class="hint" style="margin:8px 0 0">Everyone in the club will see this ${noun}.</p>`}
+      </div>`;
+}
+
+// Post an idea
+function renderIdeaSheet() {
+  const d = S.draft;
+  sheet.innerHTML = `
+    <form class="sheet-body" id="idea-form" novalidate>
+      ${sheetHead("Post an idea")}
+      <label class="field"><span>What do you want to do?</span>
+        <input class="input" name="title" maxlength="100" placeholder="Hike sometime this month?" value="${esc(d.title)}" required></label>
+      <label class="field"><span>Details <small>(optional)</small></span>
+        <textarea class="input" name="details" maxlength="1000" placeholder="Where, what to bring, any ideas…">${esc(d.details)}</textarea></label>
+      <div class="field"><span>Roughly when?</span>
+        <div class="chips">${WHEN_OPTIONS.map((w) =>
+          `<button type="button" class="chip" data-sheet="when" data-val="${w}" aria-pressed="${d.when === w}">${w}</button>`).join("")}</div></div>
+      <div class="field"><span>How many people to make it happen? <small>(including you)</small></span>
+        <div class="stepper">
+          <button type="button" data-sheet="step" data-val="-1" aria-label="Fewer">−</button>
+          <output>${d.minPeople}</output>
+          <button type="button" data-sheet="step" data-val="1" aria-label="More">+</button>
+        </div></div>
+      ${audienceField(d, "idea")}
       <p class="error" id="sheet-error" hidden></p>
       <button class="btn" type="submit">Post idea</button>
+    </form>`;
+}
+
+// Post an event directly, or edit one you posted
+function localInputValue(ms) {
+  const d = new Date(ms), two = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}T${two(d.getHours())}:${two(d.getMinutes())}`;
+}
+const freshEvent = () => ({ planId: null, title: "", details: "", value: "", location: "", durationMins: 120, audience: "everyone", picked: new Set() });
+function eventDraftFrom(p) {
+  const value = localInputValue(p.startAt);
+  return {
+    planId: p.id, title: p.title, details: p.details || "", value, originalValue: value, startAt: p.startAt,
+    location: p.location || "", durationMins: p.durationMins || 120, audience: p.audience,
+    // Start from who's invited now, or who's going if it was open to everyone.
+    picked: new Set((p.audience === "people" ? p.visibleTo : p.interested).filter((u) => u !== S.user.uid && S.members[u]))
+  };
+}
+// People who said they're going but wouldn't be invited any more after this edit.
+function droppedBy(d, p) {
+  if (!p || d.audience === "everyone") return [];
+  return p.interested.filter((u) => u !== S.user.uid && !d.picked.has(u));
+}
+function renderEventSheet() {
+  const d = eventDraft;
+  const editing = !!d.planId;
+  const p = editing ? S.plans.find((x) => x.id === d.planId) : null;
+  if (editing && !p) return sheet.close();
+  const dropped = droppedBy(d, p);
+  sheet.innerHTML = `
+    <form class="sheet-body" id="event-form" novalidate>
+      ${sheetHead(editing ? "Edit event" : "Post an event")}
+      <label class="field"><span>What's happening?</span>
+        <input class="input" name="title" maxlength="100" placeholder="Dinner at our place" value="${esc(d.title)}" required></label>
+      <label class="field"><span>When?</span>
+        <input class="input" type="datetime-local" name="start" value="${esc(d.value)}" required></label>
+      ${editing ? `<p class="hint" style="margin:-8px 0 14px">If you change the time, anyone who already added this to their calendar will need to add it again.</p>` : ""}
+      <label class="field"><span>About how long?</span>
+        <select class="input" name="duration">${LENGTHS.map(([v, l]) =>
+          `<option value="${v}" ${d.durationMins === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>
+      <label class="field"><span>Where? <small>(optional)</small></span>
+        <input class="input" name="location" maxlength="120" placeholder="Trailhead, someone's place, address…" value="${esc(d.location)}"></label>
+      <label class="field"><span>Details <small>(optional)</small></span>
+        <textarea class="input" name="details" maxlength="1000" placeholder="What to bring, parking, anything else…">${esc(d.details)}</textarea></label>
+      ${audienceField(d, "event")}
+      ${dropped.length ? `<p class="hint" style="margin:0 0 14px"><b>${esc(namesText(dropped))}</b> said they're going but won't be invited any more. The event will disappear for them.</p>` : ""}
+      <p class="error" id="sheet-error" hidden></p>
+      <button class="btn" type="submit">${editing ? "Save changes" : "Post event"}</button>
     </form>`;
 }
 
@@ -570,7 +627,7 @@ function renderProfileSheet() {
 
 function openSheet(kind) {
   sheetKind = kind;
-  ({ idea: renderIdeaSheet, plan: renderPlanSheet, profile: renderProfileSheet })[kind]();
+  ({ idea: renderIdeaSheet, event: renderEventSheet, plan: renderPlanSheet, profile: renderProfileSheet })[kind]();
   if (!sheet.open) sheet.showModal();
 }
 function rerenderSheet() {
@@ -590,7 +647,7 @@ sheet.addEventListener("click", async (e) => {
   const el = e.target.closest("[data-sheet]");
   if (!el) return;
   const val = el.dataset.val;
-  const d = S.draft;
+  const d = sheetKind === "event" ? eventDraft : S.draft;
   switch (el.dataset.sheet) {
     case "close": sheet.close(); break;
     case "when": d.when = val; rerenderSheet(); break;
@@ -626,6 +683,13 @@ sheet.addEventListener("input", (e) => {
   const t = e.target;
   if (sheetKind === "idea" && t.name === "title") S.draft.title = t.value;
   if (sheetKind === "idea" && t.name === "details") S.draft.details = t.value;
+  if (sheetKind === "event") {
+    if (t.name === "title") eventDraft.title = t.value;
+    if (t.name === "details") eventDraft.details = t.value;
+    if (t.name === "start") eventDraft.value = t.value;
+    if (t.name === "location") eventDraft.location = t.value;
+    if (t.name === "duration") eventDraft.durationMins = Number(t.value);
+  }
   if (sheetKind === "plan") {
     if (t.dataset.opt) {
       planDraft.options.find((o) => o.id === t.dataset.opt).value = t.value;
@@ -638,6 +702,8 @@ sheet.addEventListener("input", (e) => {
 });
 sheet.addEventListener("change", (e) => {
   if (sheetKind === "plan" && e.target.name === "duration") planDraft.durationMins = Number(e.target.value);
+  if (sheetKind === "event" && e.target.name === "duration") eventDraft.durationMins = Number(e.target.value);
+  if (sheetKind === "event" && e.target.name === "start") eventDraft.value = e.target.value;
 });
 
 sheet.addEventListener("submit", async (e) => {
@@ -660,6 +726,29 @@ sheet.addEventListener("submit", async (e) => {
       S.draft = freshDraft();
       sheet.close();
       toast("Idea posted! 🎈");
+    } catch (ex) { sheetError(friendlyError(ex)); btn.disabled = false; }
+  }
+
+  if (sheetKind === "event") {
+    const d = eventDraft;
+    const title = d.title.trim();
+    if (!title) return sheetError("Give your event a short title.");
+    if (!d.value) return sheetError("Add a date and time.");
+    if (d.audience === "people" && !d.picked.size) return sheetError("Pick at least one person, or choose Everyone.");
+    // Only a new time has to be in the future, so you can still fix details once an event has started.
+    const sameTime = d.planId && d.value === d.originalValue;
+    const startAt = sameTime ? d.startAt : new Date(d.value).getTime();
+    if (!sameTime && startAt < Date.now()) return sheetError("That time is in the past.");
+    const data = {
+      title, details: d.details.trim(), startAt, durationMins: d.durationMins, location: d.location.trim(),
+      audience: d.audience, visibleTo: d.audience === "people" ? [uid, ...d.picked] : [uid]
+    };
+    btn.disabled = true;
+    try {
+      if (d.planId) await api.editEvent(d.planId, data, droppedBy(d, S.plans.find((x) => x.id === d.planId)));
+      else await api.createEvent(uid, data);
+      sheet.close();
+      toast(d.planId ? "Event updated" : "Event posted! 📅");
     } catch (ex) { sheetError(friendlyError(ex)); btn.disabled = false; }
   }
 
@@ -712,6 +801,8 @@ $app.addEventListener("click", async (e) => {
     case "signout": api.signOut(); break;
     case "profile": openSheet("profile"); break;
     case "new-idea": openSheet("idea"); sheet.querySelector('[name="title"]').focus(); break;
+    case "new-event": eventDraft = freshEvent(); openSheet("event"); sheet.querySelector('[name="title"]').focus(); break;
+    case "edit-event": if (p) { eventDraft = eventDraftFrom(p); openSheet("event"); } break;
     case "plan-it":
       planDraft = { planId: id, options: [blankOption()], location: "", durationMins: 120 };
       openSheet("plan");

@@ -2,12 +2,14 @@
 
 A small app for a friend group: post an idea → friends tap **I'm in** → pick a time → event → shared photo album.
 
-**What works now (prototype v2)**
+**What works now (prototype v3)**
 - Sign in, then join the club with an invite code
 - Post ideas with a "when" and how many people it takes
 - **Choose who sees it:** everyone in the club, or specific people. People who aren't picked never see the idea.
 - **Private saved groups** ("Hiking crew") to pick people quickly. Only you can see your groups.
 - **Pick a time:** whoever posted the idea adds one time to schedule it, or several to run a quick poll. Friends tick the times that work; the poster taps "Pick this."
+- **Post an event** directly from the Events tab when the plan is already set, with the same choice of who sees it
+- **Edit an event** you posted: title, time, place, details, and who's invited. Anyone you un-invite is taken off the "going" list and stops seeing it.
 - **Events tab:** polls, upcoming events, past events
 - **Add to calendar** once you're going: "Apple / Outlook" (an .ics file that opens the iPhone's Add Event screen) or "Google Calendar" (opens Google Calendar pre-filled)
 
@@ -43,7 +45,7 @@ plans/{planId}                   { title, details, when, minPeople,
 
 Known prototype limits:
 - An idea for "Choose people" keeps the list it was posted with. Adding someone to a saved group later doesn't add them to ideas you already posted.
-- Only the poster can pick the time, cancel, or delete.
+- Only the poster can edit, pick the time, cancel, or delete. Editing covers scheduled events, not ideas or polls yet.
 - Calendar entries are copies. If an event's time changes later, people need to re-add it.
 
 ## Later ideas (not built)

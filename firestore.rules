@@ -10,7 +10,8 @@ rules_version = '2';
 //    listed in its visibleTo. Nobody else can read it at all.
 //  • Each person's saved groups are private to them.
 //  • People can only change their own things (their "I'm in", their votes,
-//    their name). Only an idea's creator can schedule or delete it.
+//    their name). Only the person who posted an idea or event can edit,
+//    schedule, or delete it, or change who it's for.
 
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -94,23 +95,49 @@ service cloud.firestore {
 
       allow read: if isMember() && canSee(resource.data);
 
+      // Checks shared by new posts and edits.
+      function validPost(d) {
+        return d.title is string && d.title.size() >= 1 && d.title.size() <= 100
+          && d.details is string && d.details.size() <= 1000
+          && d.when is string && d.when.size() <= 40
+          && d.minPeople is int && d.minPeople >= 2 && d.minPeople <= 40
+          && d.audience in ['everyone', 'people']
+          && d.visibleTo is list && d.visibleTo.size() <= 200
+          && request.auth.uid in d.visibleTo;
+      }
+      function validEvent(d) {
+        return d.startAt is int
+          && d.durationMins is int && d.durationMins > 0 && d.durationMins <= 1440
+          && d.location is string && d.location.size() <= 120;
+      }
+      // An edit can take someone off the "going" list only if they're no
+      // longer invited, and can never add anyone.
+      function onlyDropsUninvited() {
+        let before = resource.data.interested;
+        let after = request.resource.data;
+        return before == after.interested
+          || (after.audience == 'people'
+              && before.hasAll(after.interested)
+              && !before.removeAll(after.interested).hasAny(after.visibleTo));
+      }
+
       allow create: if isMember()
-        && request.resource.data.keys().hasOnly(['title', 'details', 'when', 'minPeople', 'status',
-             'createdBy', 'createdAt', 'interested', 'audience', 'visibleTo'])
-        && request.resource.data.title is string
-        && request.resource.data.title.size() >= 1 && request.resource.data.title.size() <= 100
-        && request.resource.data.details is string && request.resource.data.details.size() <= 1000
-        && request.resource.data.when is string && request.resource.data.when.size() <= 40
-        && request.resource.data.minPeople is int
-        && request.resource.data.minPeople >= 2 && request.resource.data.minPeople <= 40
-        && request.resource.data.status == 'idea'
+        && validPost(request.resource.data)
         && request.resource.data.createdBy == request.auth.uid
         && request.resource.data.createdAt == request.time
         && request.resource.data.interested == [request.auth.uid]
-        && request.resource.data.audience in ['everyone', 'people']
-        && request.resource.data.visibleTo is list
-        && request.auth.uid in request.resource.data.visibleTo
-        && request.resource.data.visibleTo.size() <= 200;
+        && (
+          // An idea
+          (request.resource.data.status == 'idea'
+            && request.resource.data.keys().hasOnly(['title', 'details', 'when', 'minPeople', 'status',
+                 'createdBy', 'createdAt', 'interested', 'audience', 'visibleTo']))
+          // An event with a set time
+          || (request.resource.data.status == 'scheduled'
+            && request.resource.data.keys().hasOnly(['title', 'details', 'when', 'minPeople', 'status',
+                 'createdBy', 'createdAt', 'interested', 'audience', 'visibleTo',
+                 'startAt', 'durationMins', 'location'])
+            && validEvent(request.resource.data))
+        );
 
       allow update: if isMember() && canSee(resource.data) && (
         // "I'm in" / "I'm out": anyone who can see it, only for themselves.
@@ -121,6 +148,13 @@ service cloud.firestore {
         || (isCreator()
             && onlyChanged(['status', 'options', 'votes', 'startAt', 'durationMins', 'location'])
             && request.resource.data.status in ['idea', 'polling', 'scheduled', 'done'])
+        // The creator edits it: details, time, place, and who it's for.
+        || (isCreator()
+            && onlyChanged(['title', 'details', 'when', 'minPeople', 'startAt', 'durationMins', 'location',
+                 'audience', 'visibleTo', 'interested'])
+            && validPost(request.resource.data)
+            && (request.resource.data.status != 'scheduled' || validEvent(request.resource.data))
+            && onlyDropsUninvited())
       );
 
       allow delete: if isMember() && isCreator();

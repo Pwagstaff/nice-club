@@ -127,6 +127,19 @@ export function createBackend() {
         status: "idea", createdBy: uid, createdAt: Date.now(), interested: [uid] });
       emit();
     },
+    async createEvent(uid, { title, details, startAt, durationMins, location, audience, visibleTo }) {
+      await wait();
+      state.plans.push({ id: "p" + Date.now(), title, details, when: "", minPeople: 2, audience, visibleTo,
+        status: "scheduled", startAt, durationMins, location, options: [], votes: {},
+        createdBy: uid, createdAt: Date.now(), interested: [uid] });
+      emit();
+    },
+    async editEvent(planId, { title, details, startAt, durationMins, location, audience, visibleTo }, dropped) {
+      const p = plan(planId); if (!p) return;
+      Object.assign(p, { title, details, startAt, durationMins, location, audience, visibleTo });
+      p.interested = p.interested.filter((u) => !dropped.includes(u));
+      emit();
+    },
     async setIn(uid, planId, isIn) {
       const p = plan(planId); if (!p) return;
       p.interested = p.interested.filter((u) => u !== uid);

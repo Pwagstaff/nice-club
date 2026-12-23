@@ -111,6 +111,23 @@ export function createBackend(config) {
         interested: [uid]
       });
     },
+    // An event posted directly, without starting as an idea.
+    async createEvent(uid, { title, details, startAt, durationMins, location, audience, visibleTo }) {
+      await addDoc(collection(db, "plans"), {
+        title, details, startAt, durationMins, location, audience, visibleTo,
+        when: "", minPeople: 2,
+        status: "scheduled",
+        createdBy: uid,
+        createdAt: serverTimestamp(),
+        interested: [uid]
+      });
+    },
+    // dropped: people who were going but are no longer invited.
+    async editEvent(planId, { title, details, startAt, durationMins, location, audience, visibleTo }, dropped) {
+      const data = { title, details, startAt, durationMins, location, audience, visibleTo };
+      if (dropped.length) data.interested = arrayRemove(...dropped);
+      await updateDoc(doc(db, "plans", planId), data);
+    },
     async setIn(uid, planId, isIn) {
       await updateDoc(doc(db, "plans", planId), {
         interested: isIn ? arrayUnion(uid) : arrayRemove(uid)
