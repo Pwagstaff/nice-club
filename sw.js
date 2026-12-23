@@ -2,7 +2,7 @@
 // Strategy: always try the network first (so updates show up right away),
 // and fall back to the saved copy when offline.
 // If you ever change file names, bump this version number.
-const CACHE = "nice-club-v6";
+const CACHE = "nice-club-v7";
 const SHELL = [
   "./", "index.html", "styles.css", "app.js", "firebase-config.js",
   "backend-firebase.js", "backend-demo.js", "manifest.webmanifest",
@@ -35,4 +35,25 @@ self.addEventListener("fetch", (e) => {
       })
       .catch(() => caches.match(req).then((hit) => hit || caches.match("index.html")))
   );
+});
+
+// ── Notifications (sent by functions/notify.js) ──
+self.addEventListener("push", (e) => {
+  const { title, body, planId } = (e.data?.json() || {}).data || {};
+  // iPhones require every push to show something.
+  e.waitUntil(self.registration.showNotification(title || "This Is Nice Social Club", {
+    body: body || "Something's new. Tap to see it.",
+    icon: "icons/icon-192.png", badge: "icons/icon-192.png",
+    tag: planId, renotify: !!planId, data: { planId }
+  }));
+});
+self.addEventListener("notificationclick", (e) => {
+  e.notification.close();
+  const planId = e.notification.data?.planId;
+  e.waitUntil((async () => {
+    const [open] = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    if (!open) return self.clients.openWindow(planId ? `./?open=${encodeURIComponent(planId)}` : "./");
+    await open.focus();
+    if (planId) open.postMessage({ open: planId });
+  })());
 });

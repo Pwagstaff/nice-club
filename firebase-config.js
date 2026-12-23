@@ -20,3 +20,8 @@ export const firebaseConfig = {
   messagingSenderId: "103564481928",
   appId: "1:103564481928:web:1f869bfa14f6c1d482d63d"
 };
+
+// Lets phones sign up for notifications. From Firebase: Project settings →
+// Cloud Messaging → Web Push certificates → Key pair. Safe to be public.
+// While it's empty, everything about notifications stays hidden.
+export const pushKey = "";

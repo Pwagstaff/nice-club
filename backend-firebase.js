@@ -16,14 +16,15 @@ const {
   runTransaction
 } = await import(`https://www.gstatic.com/firebasejs/${V}/firebase-firestore.js`);
 
-// Every plan has activeUntil, so past events don't have to be loaded until
-// someone asks for them: when it ends, or OPEN while it has no set time.
+// Every plan has activeUntil, so past events and old ideas don't have to be
+// loaded until someone asks for them: when an event ends, when an idea's time
+// is over (worked out in app.js), or OPEN while a time is being picked.
 const OPEN = 9000000000000000;
 const endsAt = (startAt, durationMins) => startAt + durationMins * 60000;
 const PAST_PAGE = 20;
 const DAILY_PHOTOS = 50;   // also enforced in firestore.rules
 
-export function createBackend(config) {
+export function createBackend(config, pushKey) {
   const app = initializeApp(config);
   const auth = getAuth(app);
   // Offline cache: the app opens instantly and works with a spotty connection.
@@ -52,6 +53,11 @@ export function createBackend(config) {
     catch (e) { if (e.code !== "storage/object-not-found") throw e; }
     await deleteDoc(doc(db, "plans", planId, "photos", photoId));
   }
+
+  // Notifications: this phone's address, saved privately under the member.
+  let pushKit;
+  const push = () => (pushKit ||= import(`https://www.gstatic.com/firebasejs/${V}/firebase-messaging.js`)
+    .then((m) => ({ ...m, ms: m.getMessaging(app) })));
 
   return {
     isDemo: false,
@@ -130,7 +136,7 @@ export function createBackend(config) {
       });
       return () => stops.forEach((stop) => stop());
     },
-    // Past events, newest first, a page at a time. Pass back "next" to get more.
+    // Past events and old ideas, newest first, a page at a time. Pass back "next" to get more.
     async loadPastPlans(uid, next) {
       const from = next || { before: Date.now(), last: [null, null], done: [false, false] };
       const page = { before: from.before, last: [...from.last], done: [...from.done] };
@@ -146,23 +152,29 @@ export function createBackend(config) {
       return { plans: [...plans.values()], next: page.done.every(Boolean) ? null : page };
     },
     // Posts made before activeUntil existed: fill it in on the ones I posted.
-    async upgradeMyPlans(uid) {
+    async upgradeMyPlans(uid, ideaEnd) {
       const s = await getDocs(query(plansCol, feeds(uid)[1]));
-      const old = s.docs.map(planFrom).filter((p) => p.createdBy === uid && !p.activeUntil);
+      const old = s.docs.map(planFrom).filter((p) => p.createdBy === uid
+        && (!p.activeUntil || (p.status === "idea" && p.activeUntil === OPEN)));
       for (const p of old) {
         await updateDoc(doc(db, "plans", p.id), {
-          activeUntil: p.status === "scheduled" ? endsAt(p.startAt, p.durationMins) : OPEN
+          activeUntil: p.status === "scheduled" ? endsAt(p.startAt, p.durationMins)
+            : p.status === "idea" ? ideaEnd(p) : OPEN
         });
       }
     },
-    async createPlan(uid, { title, details, when, minPeople, audience, visibleTo }) {
+    async createPlan(uid, { title, details, when, activeUntil, minPeople, audience, visibleTo }) {
       await addDoc(collection(db, "plans"), {
         title, details, when, minPeople, audience, visibleTo,
-        status: "idea", activeUntil: OPEN,
+        status: "idea", activeUntil,
         createdBy: uid,
         createdAt: serverTimestamp(),
         interested: [uid]
       });
+    },
+    // Give an old idea a new "when".
+    async reviveIdea(planId, { when, activeUntil }) {
+      await updateDoc(doc(db, "plans", planId), { when, activeUntil });
     },
     // An event posted directly, without starting as an idea.
     async createEvent(uid, { title, details, startAt, durationMins, location, audience, visibleTo }) {
@@ -208,6 +220,36 @@ export function createBackend(config) {
       const photos = await getDocs(collection(db, "plans", planId, "photos"));
       for (const d of photos.docs) await deletePhoto(planId, d.id);
       await deleteDoc(doc(db, "plans", planId));
+    },
+
+    // One plan by id, for opening a notification. Null if it's gone or not for me.
+    async getPlan(planId) {
+      try { const s = await getDoc(doc(db, "plans", planId)); return s.exists() ? planFrom(s) : null; }
+      catch (e) { if (e.code === "permission-denied") return null; throw e; }
+    },
+
+    // ── Notifications ──
+    // Returns this phone's address. known: the one saved last time, to skip a repeat save.
+    async enablePush(uid, known) {
+      const kit = await push();
+      const token = await kit.getToken(kit.ms, { vapidKey: pushKey, serviceWorkerRegistration: await navigator.serviceWorker.ready });
+      if (token !== known) {
+        await setDoc(doc(db, "members", uid, "devices", token), { at: serverTimestamp() });
+        if (known) await deleteDoc(doc(db, "members", uid, "devices", known));
+      }
+      return token;
+    },
+    async disablePush(uid, token) {
+      await deleteDoc(doc(db, "members", uid, "devices", token));
+      const kit = await push();
+      await kit.deleteToken(kit.ms);
+    },
+    watchReminders(uid, cb) {
+      return onSnapshot(collection(db, "members", uid, "reminders"), (s) => cb(new Set(s.docs.map((d) => d.id))));
+    },
+    async setReminder(uid, planId, on) {
+      const ref = doc(db, "members", uid, "reminders", planId);
+      await (on ? setDoc(ref, { at: serverTimestamp() }) : deleteDoc(ref));
     },
 
     // ── Photo albums ──

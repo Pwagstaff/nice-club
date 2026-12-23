@@ -1,0 +1,12 @@
+{
+  "name": "nice-club-functions",
+  "description": "Sends Nice Social Club notifications",
+  "private": true,
+  "type": "module",
+  "main": "index.js",
+  "engines": { "node": "24" },
+  "dependencies": {
+    "firebase-admin": "^14.7.0",
+    "firebase-functions": "^7.4.1"
+  }
+}

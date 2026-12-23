@@ -1,0 +1,130 @@
+// Decides who gets which notification, and sends them.
+
+const TIME_ZONE = "America/Los_Angeles";
+const HOUR = 3600 * 1000, DAY = 24 * HOUR;
+const IDEAS_AT = 10;   // tell posters about ideas that passed at 10 in the morning, not midnight
+
+const fmt = (ms, options) => new Intl.DateTimeFormat("en-US", { timeZone: TIME_ZONE, ...options }).format(ms);
+const fmtWhen = (ms) => `${fmt(ms, { weekday: "short", month: "short", day: "numeric" })}, ${fmt(ms, { hour: "numeric", minute: "2-digit" })}`;
+const timeAndPlace = (p) => fmtWhen(p.startAt) + (p.location ? ` · ${p.location}` : "");
+
+// An idea's "when" is a phrase, or "2027-01-16" / "2027-01-16T19:00" in local time.
+function ideaWhen(when) {
+  const m = /^(\d{4})-(\d\d)-(\d\d)(?:T(\d\d):(\d\d))?$/.exec(when || "");
+  if (!m) return when || "";
+  const utc = Date.UTC(m[1], m[2] - 1, m[3], m[4] || 12, m[5] || 0);
+  const show = (options) => new Intl.DateTimeFormat("en-US", { timeZone: "UTC", ...options }).format(utc);
+  const day = show({ weekday: "short", month: "short", day: "numeric" });
+  return m[4] ? `${day}, ${show({ hour: "numeric", minute: "2-digit" })}` : day;
+}
+
+// members: Map of uid → name, or null just to find out whether there's anything to say.
+export function planMessages(planId, before, after, members, now = Date.now()) {
+  const plan = after || before;
+  const audience = (p) => {
+    if (!p) return [];
+    if (!members) return p.audience === "everyone" ? ["*"] : p.visibleTo;
+    return p.audience === "everyone" ? [...members.keys()] : p.visibleTo.filter((u) => members.has(u));
+  };
+  const notPoster = (uids) => uids.filter((u) => u !== plan.createdBy);
+  const poster = members?.get(plan.createdBy) || "Someone";
+  const out = [];
+  const add = (to, title, body) => { if (to.length) out.push({ to, title, body, planId }); };
+
+  if (!after) {
+    if (before.status === "polling" || (before.status === "scheduled" && before.startAt > now)) {
+      add(notPoster(before.interested), `Cancelled: ${plan.title}`, `${poster} called this one off.`);
+    }
+    return out;
+  }
+
+  // Newly invited: everyone on a new post, or people added by an edit.
+  const hadIt = new Set(audience(before));
+  const invited = notPoster(audience(after)).filter((u) => !hadIt.has(u));
+  const over = after.status === "scheduled" && after.startAt + (after.durationMins || 0) * 60000 < now;
+  if (!over) {
+    if (after.status === "idea") add(invited, `New idea: ${after.title}`, `${poster} wants to know who's in. ${ideaWhen(after.when)}`.trim());
+    if (after.status === "polling") add(invited, `You're invited: ${after.title}`, `${poster} is picking a time. Say if you're in and vote.`);
+    if (after.status === "scheduled") add(invited, `You're invited: ${after.title}`, `${poster} · ${timeAndPlace(after)}`);
+  }
+  if (!before || over) return out;
+
+  // Changes, for people who said they're in. Saying "Not going" takes you off this list.
+  const going = notPoster(after.interested).filter((u) => !invited.includes(u));
+  if (before.status !== after.status) {
+    if (after.status === "polling") add(going, `Pick a time: ${after.title}`, `${poster} sent a poll. Tap to vote.`);
+    if (after.status === "scheduled") add(going, `It's on: ${after.title}`, timeAndPlace(after));
+  } else if (after.status === "scheduled") {
+    if (before.startAt !== after.startAt) add(going, `New time: ${after.title}`, timeAndPlace(after));
+    else if ((before.location || "") !== (after.location || "")) add(going, `New place: ${after.title}`, timeAndPlace(after));
+    else if (["title", "details", "durationMins"].some((k) => before[k] !== after[k])) {
+      add(going, `Updated: ${after.title}`, `${poster} changed the details. ${timeAndPlace(after)}`);
+    }
+  } else if (after.status === "idea") {
+    const back = before.activeUntil < now && after.activeUntil > now;
+    if (back || before.when !== after.when) add(going, `${back ? "Back on the list" : "New date"}: ${after.title}`, `${ideaWhen(after.when)}. Still in?`);
+  }
+  return out;
+}
+
+export async function loadMembers(db) {
+  const snap = await db.collection("members").select("name").get();
+  return new Map(snap.docs.map((d) => [d.id, d.get("name")]));
+}
+
+export async function send(db, messaging, messages) {
+  for (const m of messages) {
+    const devices = (await Promise.all(m.to.map((uid) =>
+      db.collection("members").doc(uid).collection("devices").get()))).flatMap((s) => s.docs);
+    for (let i = 0; i < devices.length; i += 500) {
+      const batch = devices.slice(i, i + 500);
+      const res = await messaging.sendEachForMulticast({
+        tokens: batch.map((d) => d.id),
+        data: { title: m.title, body: m.body, planId: m.planId },
+        webpush: { headers: { Urgency: "high", TTL: String(3 * DAY / 1000) } }
+      });
+      // Forget phones that uninstalled the app or turned notifications off.
+      await Promise.all(res.responses.map((r, k) =>
+        ["messaging/registration-token-not-registered", "messaging/invalid-registration-token"].includes(r.error?.code)
+          ? batch[k].ref.delete() : null));
+    }
+  }
+}
+
+export async function hourly(db, messaging, now) {
+  const stateRef = db.doc("jobs/notifications");
+  const state = (await stateRef.get()).data() || {};
+  const next = { reminded: now + DAY, ideasDay: state.ideasDay || "", ideasTo: state.ideasTo || now - DAY };
+
+  // "Remind me": events that start a day from now, since the last run.
+  const from = Math.max(state.reminded || 0, now + DAY - 6 * HOUR);
+  const soon = await db.collection("plans").where("startAt", ">", from).where("startAt", "<=", now + DAY).get();
+  for (const d of soon.docs) {
+    const p = d.data();
+    if (p.status !== "scheduled" || !p.interested.length) continue;
+    const refs = p.interested.map((uid) => db.doc(`members/${uid}/reminders/${d.id}`));
+    const wanted = (await db.getAll(...refs)).filter((s) => s.exists);
+    const to = wanted.map((s) => s.ref.parent.parent.id);
+    if (to.length) await send(db, messaging, [{ to, title: `Tomorrow: ${p.title}`, body: timeAndPlace(p), planId: d.id }]);
+    await Promise.all(wanted.map((s) => s.ref.delete()));
+  }
+
+  // Once a day: ideas whose time passed without becoming an event.
+  const today = fmt(now, { year: "numeric", month: "2-digit", day: "2-digit" });
+  const hour = Number(fmt(now, { hour: "numeric", hourCycle: "h23" }));
+  if (hour >= IDEAS_AT && state.ideasDay !== today) {
+    const passed = await db.collection("plans").where("activeUntil", ">", next.ideasTo).where("activeUntil", "<=", now).get();
+    for (const d of passed.docs) {
+      const p = d.data();
+      if (p.status !== "idea") continue;
+      await send(db, messaging, [{
+        to: [p.createdBy], planId: d.id,
+        title: `Sorry, “${p.title}” didn't work out this time`,
+        body: "Want to pick a new date or bring it back? Tap here."
+      }]);
+    }
+    next.ideasDay = today;
+    next.ideasTo = now;
+  }
+  await stateRef.set(next);
+}

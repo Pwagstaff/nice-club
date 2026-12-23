@@ -101,6 +101,21 @@ Limits built in: members only, 50 photos per person in 24 hours, under 1 MB each
 
 ---
 
+## Step 9 — Notifications (needs the Blaze plan)
+
+1. In Firebase, open **Project settings → Cloud Messaging → Web Push certificates** and click **Generate key pair**. Put the long key in `firebase-config.js` as `pushKey`.
+2. Open **shell.cloud.google.com** and run:
+
+   ```
+   git clone https://github.com/Pwagstaff/nice-club && bash nice-club/deploy.sh
+   ```
+
+   This sends the rules, the indexes and the notification code (`functions/`) to Firebase. To send later changes, run `cd ~/nice-club && git pull && bash deploy.sh`.
+
+Friends turn notifications on for each phone. On iPhone, that only works from the home-screen app.
+
+---
+
 ## Everyday tasks
 
 | To… | Do this |

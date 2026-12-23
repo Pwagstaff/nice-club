@@ -12,6 +12,8 @@ A small app for a friend group: post an idea → friends tap **I'm in** → pick
 - **Edit an event** you posted: title, time, place, details, and who's invited. Anyone you un-invite is taken off the "going" list and stops seeing it.
 - **Events tab:** polls and upcoming events, in date order, filtered by All (going or not answered), I'm going, or Not going. Saying "Not going" never removes access. Past events load only when someone taps "See past events", which keeps database use low.
 - **Photo albums** for events that have started (once Firebase Storage is set up): photos are shrunk on the phone first, and each person can add 50 in 24 hours
+- **Older ideas:** ideas leave the main list when their week, weekend, month or date is over ("Sometime" lasts 60 days). They move to "See older ideas", where the poster can bring them back
+- **Notifications** (once set up): new invites, changes to things you're in, an optional "Remind me" the day before, and a note to the poster when an idea's time passes
 - **Add to calendar** once you're going: "Apple / Outlook" (an .ics file that opens the iPhone's Add Event screen) or "Google Calendar" (opens Google Calendar pre-filled)
 
 To get it running, follow **SETUP.md**. Already set it up? Re-paste `firestore.rules` into Firebase (the rules changed) and upload the new files.
@@ -27,6 +29,8 @@ To get it running, follow **SETUP.md**. Already set it up? Re-paste `firestore.r
 | `backend-firebase.js` | Talks to Firebase (sign-in and database) |
 | `backend-demo.js` | Pretend backend for demo mode, with sample friends, a poll, and events |
 | `firestore.rules` | Security rules: who can read and change what. Paste into the Firebase console. |
+| `functions/` | Runs on Firebase and sends the notifications. `notify.js` decides who hears what. |
+| `deploy.sh`, `firebase.json`, `.firebaserc`, `firestore.indexes.json` | Send the rules, indexes and functions to Firebase in one step |
 | `storage.rules` | Security rules for photo files. Paste into the Firebase console under Storage. |
 | `manifest.webmanifest`, `sw.js`, `icons/` | Let people install it on their home screen and open it offline |
 
@@ -44,6 +48,8 @@ plans/{planId}                   { title, details, when, minPeople,
                                    options: [{ id, startAt }], votes: { uid: [optionIds] },
                                    startAt, durationMins, location,
                                    activeUntil }  ← end time, or 9000000000000000 while no time is set
+members/{uid}/devices/{token}    { at }                           ← phones that get notifications; private
+members/{uid}/reminders/{planId} { at }                           ← "Remind me" taps; private
 plans/{planId}/photos/{photoId}  { by, at, thumb }                ← small preview; the file is in Storage at photos/{planId}/{photoId}
 uploads/{uid}                    { start, count, lastId, lastAt } ← daily photo limit
 ```
@@ -57,5 +63,4 @@ Known prototype limits:
 
 ## Later ideas (not built)
 - **Friends and connections:** replace "one club with an invite code" with people connecting to each other, so friends-of-friends can be included and everyone sees the invites from the circles around them.
-- Reminders (push notifications; on iPhone these need the app added to the home screen)
 - Store apps (wrap with Capacitor)

@@ -86,10 +86,13 @@ export function createBackend() {
   const watch = (set, item) => { set.add(item); setTimeout(emit, 0); return () => set.delete(item); };
   const wait = () => new Promise((r) => setTimeout(r, 120));
   const err = (code) => Object.assign(new Error(code), { code });
-  const isPast = (p) => p.status === "scheduled" && p.startAt + p.durationMins * 60000 < Date.now();
+  const isPast = (p) => (p.status === "scheduled" ? p.startAt + p.durationMins * 60000
+    : p.status === "idea" ? p.activeUntil || Infinity : Infinity) < Date.now();
   // Demo photos stay in memory, so they're gone when the page is refreshed.
   const photos = {};              // planId → [{ id, by, thumb, url }]
   const photoWatchers = new Set();
+  const reminders = new Set();
+  let reminderWatcher = null;
   const emitPhotos = () => photoWatchers.forEach(({ planId, max, cb }) => cb((photos[planId] || []).slice(0, max)));
   const plan = (id) => state.plans.find((x) => x.id === id);
 
@@ -131,12 +134,13 @@ export function createBackend() {
       return { plans: copy(state.plans.filter((p) => canSee(p, uid) && isPast(p))), next: null };
     },
     async upgradeMyPlans() {},
-    async createPlan(uid, { title, details, when, minPeople, audience, visibleTo }) {
+    async createPlan(uid, { title, details, when, activeUntil, minPeople, audience, visibleTo }) {
       await wait();
-      state.plans.push({ id: "p" + Date.now(), title, details, when, minPeople, audience, visibleTo,
+      state.plans.push({ id: "p" + Date.now(), title, details, when, activeUntil, minPeople, audience, visibleTo,
         status: "idea", createdBy: uid, createdAt: Date.now(), interested: [uid] });
       emit();
     },
+    async reviveIdea(planId, { when, activeUntil }) { Object.assign(plan(planId), { when, activeUntil }); emit(); },
     async createEvent(uid, { title, details, startAt, durationMins, location, audience, visibleTo }) {
       await wait();
       state.plans.push({ id: "p" + Date.now(), title, details, when: "", minPeople: 2, audience, visibleTo,
@@ -176,6 +180,13 @@ export function createBackend() {
       emit();
     },
     async deletePlan(planId) { state.plans = state.plans.filter((x) => x.id !== planId); emit(); },
+
+    async getPlan(planId) { return plan(planId) ? copy(plan(planId)) : null; },
+    // Demo mode never sends real notifications; the buttons just switch.
+    async enablePush() { await wait(); return "demo"; },
+    async disablePush() {},
+    watchReminders(uid, cb) { reminderWatcher = cb; setTimeout(() => cb(new Set(reminders)), 0); return () => { reminderWatcher = null; }; },
+    async setReminder(uid, planId, on) { reminders[on ? "add" : "delete"](planId); reminderWatcher?.(new Set(reminders)); },
 
     watchPhotos(planId, max, cb) {
       const w = { planId, max, cb };

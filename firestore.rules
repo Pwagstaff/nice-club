@@ -58,6 +58,15 @@ service cloud.firestore {
           && request.resource.data.memberIds is list
           && request.resource.data.memberIds.size() <= 200;
       }
+
+      // Phones that get this person's notifications, and their "Remind me" taps.
+      // Private to them; the functions that send notifications can read them.
+      match /{kind}/{id} {
+        allow read, delete: if kind in ['devices', 'reminders'] && isMember() && request.auth.uid == uid;
+        allow create, update: if kind in ['devices', 'reminders'] && isMember() && request.auth.uid == uid
+          && request.resource.data.keys().hasOnly(['at'])
+          && request.resource.data.at == request.time;
+      }
     }
 
     // A plan starts as an idea, can become a time poll, then a scheduled event.
@@ -107,12 +116,14 @@ service cloud.firestore {
           && d.durationMins is int && d.durationMins > 0 && d.durationMins <= 1440
           && d.location is string && d.location.size() <= 120;
       }
-      // activeUntil says when a post moves to "past events": when it ends, or
-      // a far-off number while it has no set time. (Optional for older posts.)
+      // activeUntil says when a post leaves the main lists: when an event ends,
+      // when an idea's week, month or date is over, or a far-off number while
+      // a time is being picked. (Optional for older posts.)
       function validActiveUntil(d) {
         return !('activeUntil' in d)
           || (d.status == 'scheduled' && d.activeUntil == d.startAt + d.durationMins * 60000)
-          || (d.status != 'scheduled' && d.activeUntil == 9000000000000000);
+          || (d.status == 'idea' && d.activeUntil is int)
+          || (d.status == 'polling' && d.activeUntil == 9000000000000000);
       }
       // An edit can take someone off the "going" list only if they're no
       // longer invited, and can never add anyone.

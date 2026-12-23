@@ -4,13 +4,13 @@
 // (made from an idea or posted directly, and editable by whoever posted them),
 // and "Add to calendar" for iPhone and Google Calendar.
 
-import { firebaseConfig } from "./firebase-config.js";
+import { firebaseConfig, pushKey } from "./firebase-config.js";
 
 const DEMO = !firebaseConfig.apiKey || firebaseConfig.apiKey.startsWith("PASTE");
 const { createBackend } = DEMO
   ? await import("./backend-demo.js")
   : await import("./backend-firebase.js");
-const api = createBackend(firebaseConfig);
+const api = createBackend(firebaseConfig, pushKey);
 // Turn on once Firebase Storage is set up (SETUP.md, step 8).
 const PHOTOS_ON = DEMO || false;
 
@@ -24,7 +24,7 @@ const S = {
   plans: [],             // everything I can see, newest first
   plansLoaded: false,
   eventFilter: "all",    // Events tab: "all" | "going" | "declined"
-  past: null,            // past events, once asked for: { open, loading, items: Map, next }
+  past: null,            // past events, once asked for: { open, loading, items: Map, next, ideasOpen }
   album: null,           // open photo album: { planId, max, photos, loaded, stop }
   upload: null,          // photos being added: { planId, done, total }
   tab: "ideas",
@@ -35,6 +35,8 @@ const S = {
   pending: new Set(),    // plan ids with a tap in flight
   confirmDelete: null,   // plan id waiting for a second tap
   draft: freshDraft(),
+  reminders: new Set(),  // plan ids I asked to be reminded about
+  pushBusy: false,
   installPrompt: null,
   installTipHidden: readLocal("nice-install-tip-hidden") === "1"
 };
@@ -69,12 +71,34 @@ function ideaDate(when) {
   const m = /^(\d{4}-\d\d-\d\d)(?:T(\d\d:\d\d))?$/.exec(when || "");
   return m && { date: m[1], time: m[2] || "", ms: new Date(`${m[1]}T${m[2] || "23:59"}`).getTime() };
 }
-function whenChip(when) {
-  if (!when) return "";
-  const d = ideaDate(when);
-  if (!d) return `<span class="when-chip">${esc(when)}</span>`;
-  const passed = d.ms < Date.now();
-  return `<span class="when-chip ${passed ? "muted" : ""}">${passed ? "Was " : ""}${d.time ? fmtWhen(d.ms) : fmtDay(d.ms)}</span>`;
+// When an idea's time is over (the midnight after its last day). Ideas leave the
+// main list then. "Sometime" lasts 60 days. Weeks end on Sunday.
+function periodEnd(when, from) {
+  const d = new Date(from);
+  const dayAfter = (y, m, day) => new Date(y, m, day + 1).getTime();
+  const picked = ideaDate(when);
+  if (picked) { const x = new Date(picked.ms); return dayAfter(x.getFullYear(), x.getMonth(), x.getDate()); }
+  if (when === "This week" || when === "This weekend") return dayAfter(d.getFullYear(), d.getMonth(), d.getDate() + (7 - d.getDay()) % 7);
+  if (when === "This month") return dayAfter(d.getFullYear(), d.getMonth() + 1, 0);
+  return dayAfter(d.getFullYear(), d.getMonth(), d.getDate() + 60);
+}
+const NO_END = 9000000000000000;
+const ideaEnd = (p) => (p.activeUntil && p.activeUntil < NO_END ? p.activeUntil : periodEnd(p.when, p.createdAt));
+// "This weekend" plus the real dates, so it's clear which weekend was meant.
+function whenChip(p) {
+  if (!p.when) return "";
+  const last = new Date(ideaEnd(p) - 1);
+  const md = (d) => d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  const picked = ideaDate(p.when);
+  let text = p.when;
+  if (picked) text = picked.time ? fmtWhen(picked.ms) : fmtDay(picked.ms);
+  if (p.when === "This week") text += ` · to ${md(last)}`;
+  if (p.when === "This weekend") {
+    const sat = new Date(last); sat.setDate(sat.getDate() - 1);
+    text += ` · ${md(sat)}–${sat.getMonth() === last.getMonth() ? last.getDate() : md(last)}`;
+  }
+  if (p.when === "This month") text = `This month · ${last.toLocaleDateString(undefined, { month: "short" })}`;
+  return `<span class="when-chip ${ideaEnd(p) < Date.now() ? "muted" : ""}">${esc(text)}</span>`;
 }
 
 const FACE_COLORS = ["#E8613C", "#2F7A5B", "#7B5EA7", "#D08A1E", "#2F6E9E", "#B5466B", "#4C8C3A", "#8A5A44"];
@@ -196,9 +220,12 @@ function startWatching() {
   unwatch.push(api.watchGroups(uid, (g) => { S.groups = g; render(); }));
   unwatch.push(api.watchPlans(uid, (p) => { S.plans = p; S.plansLoaded = true; render(); },
     (e) => toast(friendlyError(e))));
+  if (NOTIFY_ON) unwatch.push(api.watchReminders(uid, (r) => { S.reminders = r; render(); }));
+  refreshPush();
+  openLinked();
   // Once per device: tidy up things I posted before past events were split off.
-  const flag = `nice-upgraded-4-${uid}`;
-  if (!readLocal(flag)) api.upgradeMyPlans(uid).then(() => writeLocal(flag, "1")).catch(() => { /* next time */ });
+  const flag = `nice-upgraded-5-${uid}`;
+  if (!readLocal(flag)) api.upgradeMyPlans(uid, ideaEnd).then(() => writeLocal(flag, "1")).catch(() => { /* next time */ });
 }
 function stopWatching() {
   unwatch.forEach((f) => { try { f(); } catch (e) { /* ignore */ } });
@@ -208,29 +235,113 @@ function stopWatching() {
   S.plans = []; S.plansLoaded = false; S.members = {}; S.groups = [];
 }
 
-// Past events are only fetched when someone asks for them.
-async function loadPast() {
-  const past = (S.past ||= { open: false, loading: false, items: new Map(), next: undefined });
+// ── Notifications ───────────────────────────────────────────
+const NOTIFY_ON = DEMO || !!pushKey;
+const PUSH_KEY = "nice-push";   // this phone's address while notifications are on
+const canPush = () => DEMO || ("Notification" in window && "PushManager" in window && "serviceWorker" in navigator);
+const pushOn = () => !!readLocal(PUSH_KEY) && (DEMO || (canPush() && Notification.permission === "granted"));
+
+// Has to start from a tap, or phones won't show the permission question.
+async function turnOnPush() {
+  if (!canPush()) {
+    if (IOS) openSheet("install"); else toast("This browser can't show notifications. Try Chrome.");
+    return false;
+  }
+  if (!DEMO && (await Notification.requestPermission()) !== "granted") {
+    toast("Notifications are blocked for Nice Club. You can allow them in your phone's settings.");
+    return false;
+  }
+  S.pushBusy = true; render();
+  try { writeLocal(PUSH_KEY, await api.enablePush(S.user.uid, readLocal(PUSH_KEY))); }
+  catch (e) { toast(friendlyError(e)); }
+  S.pushBusy = false; render();
+  return pushOn();
+}
+async function turnOffPush() {
+  const token = readLocal(PUSH_KEY);
+  writeLocal(PUSH_KEY, "");
+  try { if (token) await api.disablePush(S.user.uid, token); } catch (e) { /* the address stops working by itself */ }
+}
+// Phones change their address now and then, so check it when the app opens.
+function refreshPush() {
+  if (!NOTIFY_ON || !pushOn()) return;
+  api.enablePush(S.user.uid, readLocal(PUSH_KEY)).then((t) => writeLocal(PUSH_KEY, t)).catch(() => { /* next time */ });
+}
+function pushTip() {
+  if (!NOTIFY_ON || pushOn() || readLocal("nice-push-tip-hidden") === "1" || !canPush()) return "";
+  return `<div class="install-tip"><span>🔔</span><p>Hear about new invites and changes to your plans.
+      <button class="link-btn" style="color:var(--accent);font-weight:700" data-action="push-on" ${S.pushBusy ? "disabled" : ""}>${S.pushBusy ? "Turning on…" : "Turn on notifications"}</button></p>
+    <button data-action="hide-push-tip" aria-label="Dismiss">×</button></div>`;
+}
+
+// Opening a notification lands on its idea or event.
+let linked = new URLSearchParams(location.search).get("open");
+if (linked) history.replaceState(null, "", location.pathname);
+async function openLinked() {
+  if (!linked || !S.member) return;
+  const id = linked;
+  linked = null;
+  let p;
+  try { p = await api.getPlan(id); } catch (e) { return toast(friendlyError(e)); }
+  if (!p) return toast("That one isn't available any more.");
+  closeAlbum();
+  S.past ||= newPast();
+  if (p.status === "idea") {
+    S.tab = "ideas";
+    if (ideaEnd(p) < Date.now()) { S.past.items.set(id, p); S.past.ideasOpen = true; }
+  } else {
+    S.tab = "events";
+    S.eventFilter = (p.declined || []).includes(S.user.uid) ? "declined" : "all";
+    if (p.status === "scheduled" && endOf(p) < Date.now()) { S.past.items.set(id, p); S.past.open = true; }
+  }
+  render();
+  if (p.status === "idea" && ideaEnd(p) < Date.now() && p.createdBy === S.user.uid) return openRevive(p);
+  // The list may still be loading: wait briefly for the card to appear.
+  for (let i = 0; i < 20; i++) {
+    const card = $app.querySelector(`[data-plan="${CSS.escape(id)}"]`);
+    if (card) return card.scrollIntoView({ block: "center" });
+    await new Promise((r) => setTimeout(r, 150));
+  }
+}
+navigator.serviceWorker?.addEventListener("message", (e) => {
+  if (e.data?.open) { linked = e.data.open; if (sheet.open) sheet.close(); openLinked(); }
+});
+function openRevive(p) {
+  reviveDraft = { planId: p.id, title: p.title, dated: false, when: "", date: "", time: "" };
+  openSheet("revive");
+}
+
+// Past events and older ideas are only fetched when someone asks for them. They
+// come from one list, so keep going until something of the wanted kind turns up.
+const newPast = () => ({ open: false, ideasOpen: false, loading: false, items: new Map(), next: undefined });
+async function loadPast(kind) {
+  const past = (S.past ||= newPast());
   if (past.loading || past.next === null) return;
   past.loading = true; render();
   try {
-    const { plans, next } = await api.loadPastPlans(S.user.uid, past.next);
-    plans.forEach((p) => past.items.set(p.id, p));
-    past.next = next;
+    let found = false;
+    while (!found && past.next !== null) {
+      const { plans, next } = await api.loadPastPlans(S.user.uid, past.next);
+      plans.forEach((p) => past.items.set(p.id, p));
+      found = plans.some((p) => p.status === kind);
+      past.next = next;
+    }
   } catch (e) { toast(friendlyError(e)); }
   past.loading = false;
   render();
 }
-// Loaded past events, plus any that ended while the app was open. Newest first.
-function pastPlans() {
+// Loaded ones, plus any that ended while the app was open. Newest first.
+function ended(kind, end) {
   const all = new Map(S.past ? S.past.items : []);
-  S.plans.filter((p) => p.status === "scheduled" && endOf(p) < Date.now()).forEach((p) => all.set(p.id, p));
-  return [...all.values()].sort((a, b) => b.startAt - a.startAt);
+  S.plans.forEach((p) => all.set(p.id, p));   // the live copy wins
+  return [...all.values()].filter((p) => p.status === kind && end(p) < Date.now()).sort((a, b) => end(b) - end(a));
 }
+const pastPlans = () => ended("scheduled", endOf);
+const olderIdeas = () => ended("idea", ideaEnd);
 const findPlan = (id) => S.plans.find((p) => p.id === id) || S.past?.items.get(id);
-function morePastButton() {
+function morePastButton(kind) {
   if (S.past?.loading) return `<p class="hint more">Loading…</p>`;
-  return S.past?.next === null ? "" : `<button class="small-btn more" data-action="more-past">See more</button>`;
+  return S.past?.next === null ? "" : `<button class="small-btn more" data-action="more-past" data-kind="${kind}">See more</button>`;
 }
 
 // ── Rendering ───────────────────────────────────────────────
@@ -319,7 +430,7 @@ function renderMain() {
       </header>
       ${DEMO ? `<div class="demo-banner"><span>Demo mode: data stays on this device.</span>
         <button data-action="reset-demo">Reset</button></div>` : ""}
-      ${installTip()}
+      ${installTip() || pushTip()}
       ${S.tab === "ideas" ? ideasTab() : S.tab === "events" ? eventsTab() : S.album ? albumView() : albumsTab()}
     </div>
     ${S.tab === "ideas" ? `<button class="fab" data-action="new-idea"><span>+</span> Post an idea</button>` : ""}
@@ -344,14 +455,30 @@ function audienceLabel(p) {
 
 // ── Ideas tab ───────────────────────────────────────────────
 function ideasTab() {
-  const ideas = S.plans.filter((p) => p.status === "idea");
+  const ideas = S.plans.filter((p) => p.status === "idea" && ideaEnd(p) >= Date.now());
   const head = `<div class="section-title"><h2>Ideas</h2><span>${ideas.length ? `${ideas.length} open` : ""}</span></div>`;
   if (!S.plansLoaded) return head + `<p class="empty">Loading…</p>`;
-  if (!ideas.length) {
-    return head + `<div class="empty"><div class="big">🌤️</div><h2>No ideas yet</h2>
-      <p>Got something you'd like to do? Post it and see who's in.</p></div>`;
-  }
-  return head + ideas.map(ideaCard).join("");
+  return head + (ideas.length ? ideas.map(ideaCard).join("") : `<div class="empty"><div class="big">🌤️</div><h2>No ideas yet</h2>
+      <p>Got something you'd like to do? Post it and see who's in.</p></div>`) + olderSection();
+}
+function olderSection() {
+  if (!S.past?.ideasOpen) return `<button class="small-btn more" data-action="show-older">See older ideas</button>`;
+  const older = olderIdeas();
+  return `<h3 class="subhead">Older ideas</h3>` + older.map(olderCard).join("")
+    + (!older.length && !S.past.loading ? `<p class="hint">No older ideas.</p>` : "") + morePastButton("idea");
+}
+// An idea whose time passed without becoming an event.
+function olderCard(p) {
+  const mine = p.createdBy === S.user.uid;
+  return `
+    <article class="card past" data-plan="${esc(p.id)}">
+      <div class="card-head"><h3>${esc(p.title)}</h3>${whenChip(p)}</div>
+      ${p.details ? `<p class="details">${esc(p.details)}</p>` : ""}
+      <div class="meta">Posted by ${mine ? "you" : esc(nameOf(p.createdBy))} · ${audienceLabel(p)}</div>
+      <div style="margin-top:10px">${peopleButton(p, `${p.interested.length} in`)}</div>
+      ${mine ? `<div class="owner-row">${deleteButton(p, "Delete idea")}
+        <button class="small-btn primary" data-action="revive" data-id="${esc(p.id)}">Bring it back</button></div>` : ""}
+    </article>`;
 }
 
 function ideaCard(p) {
@@ -367,7 +494,7 @@ function ideaCard(p) {
     <article class="card ${ready ? "ready" : ""}" data-plan="${esc(p.id)}">
       <div class="card-head">
         <h3>${esc(p.title)}</h3>
-        ${whenChip(p.when)}
+        ${whenChip(p)}
       </div>
       ${p.details ? `<p class="details">${esc(p.details)}</p>` : ""}
       <div class="meta">Posted by ${mine ? "you" : esc(nameOf(p.createdBy))} · ${timeAgo(p.createdAt)} · ${audienceLabel(p)}</div>
@@ -448,7 +575,7 @@ function eventsTab() {
   const past = pastPlans();
   html += `<h3 class="subhead">Past</h3>` + past.map(pastCard).join("");
   if (!past.length && !S.past.loading) html += `<p class="hint">No past events yet.</p>`;
-  return html + morePastButton();
+  return html + morePastButton("scheduled");
 }
 
 function pollCard(p) {
@@ -516,6 +643,8 @@ function eventCard(p) {
           <span>Add to calendar:</span>
           <button class="small-btn" data-action="ics" data-id="${esc(p.id)}">Apple / Outlook</button>
           <a class="small-btn" href="${esc(googleCalendarUrl(p))}" target="_blank" rel="noopener">Google Calendar</a>
+          ${NOTIFY_ON && p.startAt - Date.now() > 24 * 3600 * 1000 ? `<button class="small-btn ${S.reminders.has(p.id) ? "on" : ""}" data-action="remind" data-id="${esc(p.id)}"
+            aria-pressed="${S.reminders.has(p.id)}">${S.reminders.has(p.id) ? "✓ Reminder set" : "🔔 Remind me"}</button>` : ""}
         </div>` : ""}
       ${PHOTOS_ON && p.startAt <= Date.now() ? `<button class="small-btn" style="margin-top:12px" data-action="open-album" data-id="${esc(p.id)}">📸 Photos</button>` : ""}
       <div class="owner-row">
@@ -528,7 +657,7 @@ function eventCard(p) {
 
 function pastCard(p) {
   return `
-    <article class="card past">
+    <article class="card past" data-plan="${esc(p.id)}">
       <div class="card-head"><h3>${esc(p.title)}</h3><span class="when-chip muted">${fmtDay(p.startAt)}</span></div>
       ${p.location ? `<div class="meta">📍 ${esc(p.location)}</div>` : ""}
       <div style="margin-top:10px">${peopleButton(p, `${p.interested.length} went`)}</div>
@@ -554,7 +683,7 @@ function albumsTab() {
     <button class="card album-row" data-action="open-album" data-id="${esc(p.id)}">
       <span><b>${esc(p.title)}</b><small>${fmtDay(p.startAt)} · ${audienceLabel(p)}</small></span><span aria-hidden="true">›</span>
     </button>`).join("");
-  return html + morePastButton();
+  return html + morePastButton("scheduled");
 }
 
 function openAlbum(planId) {
@@ -710,6 +839,7 @@ document.body.appendChild(sheet);
 let sheetKind = null;     // "idea" | "event" | "plan" | "profile" | "who" | "install"
 let whoPlan = null;       // for the "who's going" list
 let planDraft = null;     // for the "pick a time" sheet
+let reviveDraft = null;   // for the "bring it back" sheet
 let eventDraft = null;    // for the "post an event" / "edit event" sheet
 
 function sheetHead(title) {
@@ -745,6 +875,39 @@ function audienceField(d, noun) {
       </div>`;
 }
 
+// "When?" picker, shared by new ideas and ones being brought back.
+function whenField(d) {
+  return `<div class="field"><span>When?</span>
+        <div class="chips">${WHEN_OPTIONS.map((w) =>
+          `<button type="button" class="chip" data-sheet="when" data-val="${w}" aria-pressed="${!d.dated && d.when === w}">${w}</button>`).join("")}
+          <button type="button" class="chip" data-sheet="dated" aria-pressed="${d.dated}">📅 A certain date</button></div>
+        ${d.dated ? `<div class="date-row">
+            <label><small>Date</small><input class="input" type="date" name="date" value="${esc(d.date)}"></label>
+            <label><small>Time (optional)</small><input class="input" type="time" name="time" value="${esc(d.time)}"></label>
+          </div>
+          <p class="hint" style="margin:8px 0 0">It stays an idea until you schedule it.</p>` : ""}</div>`;
+}
+// The chosen "when" as it's saved, or an error message.
+function readWhen(d) {
+  if (d.dated && !d.date) return { error: "Pick a date, or choose a rough time instead." };
+  const when = d.dated ? d.date + (d.time ? `T${d.time}` : "") : d.when;
+  if (!when) return { error: "Choose a new time for it." };
+  if (d.dated && ideaDate(when).ms < Date.now()) return { error: "That date is in the past." };
+  return { when, activeUntil: periodEnd(when, Date.now()) };
+}
+
+// Bring back an idea whose time passed
+function renderReviveSheet() {
+  sheet.innerHTML = `
+    <form class="sheet-body" id="revive-form" novalidate>
+      ${sheetHead("Bring it back")}
+      <p class="hint" style="margin:-8px 0 14px"><b>${esc(reviveDraft.title)}</b> goes back on the Ideas list with a new time. Everyone who was in stays in.</p>
+      ${whenField(reviveDraft)}
+      <p class="error" id="sheet-error" hidden></p>
+      <button class="btn" type="submit">Bring it back</button>
+    </form>`;
+}
+
 // Post an idea
 function renderIdeaSheet() {
   const d = S.draft;
@@ -755,15 +918,7 @@ function renderIdeaSheet() {
         <input class="input" name="title" maxlength="100" placeholder="Hike sometime this month?" value="${esc(d.title)}" required></label>
       <label class="field"><span>Details <small>(optional)</small></span>
         <textarea class="input" name="details" maxlength="1000" placeholder="Where, what to bring, any ideas…">${esc(d.details)}</textarea></label>
-      <div class="field"><span>When?</span>
-        <div class="chips">${WHEN_OPTIONS.map((w) =>
-          `<button type="button" class="chip" data-sheet="when" data-val="${w}" aria-pressed="${!d.dated && d.when === w}">${w}</button>`).join("")}
-          <button type="button" class="chip" data-sheet="dated" aria-pressed="${d.dated}">📅 A certain date</button></div>
-        ${d.dated ? `<div class="date-row">
-            <label><small>Date</small><input class="input" type="date" name="date" value="${esc(d.date)}"></label>
-            <label><small>Time (optional)</small><input class="input" type="time" name="time" value="${esc(d.time)}"></label>
-          </div>
-          <p class="hint" style="margin:8px 0 0">It stays an idea until you schedule it.</p>` : ""}</div>
+      ${whenField(d)}
       <div class="field"><span>How many people to make it happen? <small>(including you)</small></span>
         <div class="stepper">
           <button type="button" data-sheet="step" data-val="-1" aria-label="Fewer">−</button>
@@ -861,6 +1016,9 @@ function renderProfileSheet() {
       <label class="field"><span>Your name in the club</span>
         <input class="input" name="name" maxlength="40" value="${esc(me.name)}" required></label>
       <button class="btn" type="submit">Save name</button>
+      ${NOTIFY_ON ? `<div class="group-row" style="margin-top:14px"><div><b>🔔 Notifications on this phone</b><br>
+          <small class="hint">Invites, changes to plans you're in, and reminders you ask for</small></div>
+          <button type="button" class="small-btn ${pushOn() ? "" : "primary"}" data-sheet="push">${pushOn() ? "Turn off" : "Turn on"}</button></div>` : ""}
       <div class="field" style="margin-top:22px"><span>Your private groups</span>
         ${S.groups.length ? S.groups.map((g) => `
           <div class="group-row"><div><b>👥 ${esc(g.name)}</b><br><small class="hint">${esc(namesText(g.memberIds))}</small></div>
@@ -930,7 +1088,7 @@ function renderInstallSheet() {
 
 function openSheet(kind) {
   sheetKind = kind;
-  ({ idea: renderIdeaSheet, event: renderEventSheet, plan: renderPlanSheet, profile: renderProfileSheet, who: renderWhoSheet, install: renderInstallSheet })[kind]();
+  ({ idea: renderIdeaSheet, event: renderEventSheet, plan: renderPlanSheet, profile: renderProfileSheet, revive: renderReviveSheet, who: renderWhoSheet, install: renderInstallSheet })[kind]();
   if (!sheet.open) sheet.showModal();
 }
 function rerenderSheet() {
@@ -950,7 +1108,7 @@ sheet.addEventListener("click", async (e) => {
   const el = e.target.closest("[data-sheet]");
   if (!el) return;
   const val = el.dataset.val;
-  const d = sheetKind === "event" ? eventDraft : S.draft;
+  const d = sheetKind === "event" ? eventDraft : sheetKind === "revive" ? reviveDraft : S.draft;
   switch (el.dataset.sheet) {
     case "close": sheet.close(); break;
     case "copy-link":
@@ -983,7 +1141,13 @@ sheet.addEventListener("click", async (e) => {
       break;
     case "add-opt": planDraft.options.push(blankOption()); rerenderSheet(); break;
     case "remove-opt": planDraft.options = planDraft.options.filter((o) => o.id !== val); rerenderSheet(); break;
-    case "signout": sheet.close(); api.signOut(); break;
+    case "signout": sheet.close(); await turnOffPush(); api.signOut(); break;
+    case "push":
+      el.disabled = true;
+      if (pushOn()) { await turnOffPush(); toast("Notifications are off on this phone"); render(); }
+      else if (await turnOnPush()) toast("Notifications are on 🔔");
+      if (sheetKind === "profile" && sheet.open) rerenderSheet();
+      break;
   }
 });
 
@@ -992,7 +1156,9 @@ sheet.addEventListener("input", (e) => {
   if (sheetKind === "idea" && t.name === "title") S.draft.title = t.value;
   if (sheetKind === "idea" && t.name === "details") S.draft.details = t.value;
   if (sheetKind === "idea" && t.name === "date") S.draft.date = t.value;
+  if (sheetKind === "revive" && t.name === "date") reviveDraft.date = t.value;
   if (sheetKind === "idea" && t.name === "time") S.draft.time = t.value;
+  if (sheetKind === "revive" && t.name === "time") reviveDraft.time = t.value;
   if (sheetKind === "event") {
     if (t.name === "title") eventDraft.title = t.value;
     if (t.name === "details") eventDraft.details = t.value;
@@ -1014,7 +1180,9 @@ sheet.addEventListener("change", (e) => {
   if (sheetKind === "plan" && e.target.name === "duration") planDraft.durationMins = Number(e.target.value);
   if (sheetKind === "event" && e.target.name === "duration") eventDraft.durationMins = Number(e.target.value);
   if (sheetKind === "idea" && e.target.name === "date") S.draft.date = e.target.value;
+  if (sheetKind === "revive" && e.target.name === "date") reviveDraft.date = e.target.value;
   if (sheetKind === "idea" && e.target.name === "time") S.draft.time = e.target.value;
+  if (sheetKind === "revive" && e.target.name === "time") reviveDraft.time = e.target.value;
   if (sheetKind === "event" && e.target.name === "start") eventDraft.value = e.target.value;
 });
 
@@ -1027,20 +1195,31 @@ sheet.addEventListener("submit", async (e) => {
     const d = S.draft;
     const title = d.title.trim();
     if (!title) return sheetError("Give your idea a short title.");
-    if (d.dated && !d.date) return sheetError("Pick a date, or choose a rough time instead.");
-    const when = d.dated ? d.date + (d.time ? `T${d.time}` : "") : d.when;
-    if (d.dated && ideaDate(when).ms < Date.now()) return sheetError("That date is in the past.");
+    const { when, activeUntil, error } = readWhen(d);
+    if (error) return sheetError(error);
     if (d.audience === "people" && !d.picked.size) return sheetError("Pick at least one person, or choose Everyone.");
     btn.disabled = true;
     try {
       await api.createPlan(uid, {
-        title, details: d.details.trim(), when, minPeople: d.minPeople,
+        title, details: d.details.trim(), when, activeUntil, minPeople: d.minPeople,
         audience: d.audience,
         visibleTo: d.audience === "people" ? [uid, ...d.picked] : [uid]
       });
       S.draft = freshDraft();
       sheet.close();
       toast("Idea posted! 🎈");
+    } catch (ex) { sheetError(friendlyError(ex)); btn.disabled = false; }
+  }
+
+  if (sheetKind === "revive") {
+    const { error, ...time } = readWhen(reviveDraft);
+    if (error) return sheetError(error);
+    btn.disabled = true;
+    try {
+      await api.reviveIdea(reviveDraft.planId, time);
+      S.past?.items.delete(reviveDraft.planId);
+      sheet.close(); render(); window.scrollTo(0, 0);
+      toast("It's back on the list 🎈");
     } catch (ex) { sheetError(friendlyError(ex)); btn.disabled = false; }
   }
 
@@ -1133,21 +1312,40 @@ $app.addEventListener("click", async (e) => {
     case "tab":
       closeAlbum();
       S.tab = el.dataset.tab; render(); window.scrollTo(0, 0);
-      if (PHOTOS_ON && S.tab === "albums" && !S.past) loadPast();
+      if (PHOTOS_ON && S.tab === "albums" && !S.past) loadPast("scheduled");
       break;
     case "show-past":
-      S.past ||= { open: false, loading: false, items: new Map(), next: undefined };
+      S.past ||= newPast();
       S.past.open = true;
-      if (S.past.next === undefined) loadPast(); else render();
+      if (S.past.next !== null && !pastPlans().length) loadPast("scheduled"); else render();
       break;
-    case "more-past": loadPast(); break;
+    case "show-older":
+      S.past ||= newPast();
+      S.past.ideasOpen = true;
+      if (S.past.next !== null && !olderIdeas().length) loadPast("idea"); else render();
+      break;
+    case "revive":
+      openRevive(p);
+      break;
+    case "more-past": loadPast(el.dataset.kind); break;
     case "open-album": openAlbum(id); break;
-    case "close-album": closeAlbum(); render(); if (!S.past) loadPast(); break;
+    case "close-album": closeAlbum(); render(); if (!S.past) loadPast("scheduled"); break;
     case "more-photos": S.album.max += 60; watchAlbum(); break;
     case "add-photos": picker.click(); break;
     case "view-photo": viewPhoto(el.dataset.photo); break;
     case "reset-demo": api.resetDemo(); toast("Demo data reset"); break;
     case "hide-tip": S.installTipHidden = true; writeLocal("nice-install-tip-hidden", "1"); render(); break;
+    case "push-on": if (await turnOnPush()) toast("Notifications are on 🔔"); break;
+    case "hide-push-tip": writeLocal("nice-push-tip-hidden", "1"); render(); break;
+    case "remind": {
+      const on = !S.reminders.has(id);
+      if (on && !pushOn() && !(await turnOnPush())) break;
+      try {
+        await api.setReminder(S.user.uid, id, on);
+        toast(on ? "We'll remind you the day before 🔔" : "Reminder removed");
+      } catch (ex) { toast(friendlyError(ex)); }
+      break;
+    }
     case "install-guide": openSheet("install"); break;
     case "install":
       if (S.installPrompt) { S.installPrompt.prompt(); S.installPrompt = null; render(); }
@@ -1197,7 +1395,7 @@ $app.addEventListener("click", async (e) => {
     case "delete": {
       if (S.confirmDelete !== id) { S.confirmDelete = id; render(); break; }
       S.confirmDelete = null;
-      try { await api.deletePlan(id); toast("Deleted"); } catch (ex) { toast(friendlyError(ex)); render(); }
+      try { await api.deletePlan(id); S.past?.items.delete(id); render(); toast("Deleted"); } catch (ex) { toast(friendlyError(ex)); render(); }
       break;
     }
   }
