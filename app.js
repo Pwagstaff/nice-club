@@ -18,7 +18,7 @@ const PHOTOS_ON = DEMO || false;
 const freshDraft = () => ({ title: "", details: "", when: "This month", minPeople: 3, audience: "everyone", picked: new Set() });
 const S = {
   user: undefined,       // signed-in account (undefined = still checking)
-  member: null,          // this person's club membership
+  member: null,          // this person's club membership (undefined = still checking)
   members: {},           // uid → { name }
   groups: [],            // my private saved groups
   plans: [],             // everything I can see, newest first
@@ -165,8 +165,9 @@ api.onUser(async (u) => {
   if (uid === prev) return;
   S.user = u;
   stopWatching();
-  S.member = null;
-  if (!u) return render();
+  S.member = u ? undefined : null;
+  render();
+  if (!u) return;
   try { S.member = await api.getMembership(u.uid); } catch (e) { S.member = null; }
   if (S.member) startWatching();
   render();
@@ -220,6 +221,10 @@ function morePastButton() {
 function render() {
   if (S.user === undefined) return;
   if (!S.user) return renderSignIn();
+  if (S.member === undefined) {
+    $app.innerHTML = `<div class="splash"><img src="icons/icon-192.png" alt="Loading" width="72" height="72"></div>`;
+    return;
+  }
   if (!S.member) return renderJoin();
   renderMain();
 }
