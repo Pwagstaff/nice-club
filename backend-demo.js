@@ -1,0 +1,157 @@
+// Demo backend: same functions as backend-firebase.js, but stores everything
+// in this browser's localStorage. Used automatically until firebase-config.js
+// is filled in, so you can try the app (and show friends) before setup.
+
+const KEY = "nice-club-demo-v2";
+const DEMO_INVITE = "nice";
+
+// A date N days from today at a given hour (local time), in milliseconds.
+function at(daysFromNow, hour, minute = 0) {
+  const d = new Date();
+  d.setDate(d.getDate() + daysFromNow);
+  d.setHours(hour, minute, 0, 0);
+  return d.getTime();
+}
+
+function seed() {
+  const now = Date.now();
+  const h = 3600 * 1000;
+  return {
+    user: null,
+    members: {
+      m1: { uid: "m1", name: "Jess" },
+      m2: { uid: "m2", name: "Marco" },
+      m3: { uid: "m3", name: "Priya" },
+      m4: { uid: "m4", name: "Dev" },
+      m5: { uid: "m5", name: "Sam" },
+      m6: { uid: "m6", name: "Alex" }
+    },
+    groups: {}, // uid → [{ id, name, memberIds }]
+    plans: [
+      { id: "p1", title: "Hike sometime this month?", details: "Thinking Multnomah Falls or Angel's Rest. Easy pace, coffee after.",
+        when: "This month", minPeople: 4, status: "idea", audience: "everyone", visibleTo: ["m1"],
+        createdBy: "m1", createdAt: now - 5 * h, interested: ["m1", "m3", "m4"] },
+      { id: "p2", title: "Board game night", details: "I'll bring Wingspan and snacks. Anyone want to host?",
+        when: "This weekend", minPeople: 3, status: "idea", audience: "everyone", visibleTo: ["m2"],
+        createdBy: "m2", createdAt: now - 26 * h, interested: ["m2", "m5", "m1"] },
+      { id: "p3", title: "Taco crawl on Alberta St", details: "",
+        when: "Sometime", minPeople: 4, status: "idea", audience: "everyone", visibleTo: ["m5"],
+        createdBy: "m5", createdAt: now - 3 * 24 * h, interested: ["m5"] },
+      // Shared with Marco and Priya only — you should NOT see this one.
+      { id: "p4", title: "Secret birthday plan for Patrick", details: "Shh.",
+        when: "This month", minPeople: 2, status: "idea", audience: "people", visibleTo: ["m2", "m3"],
+        createdBy: "m2", createdAt: now - 2 * h, interested: ["m2"] },
+      // Shared with a few people including you, and in the time-poll stage.
+      { id: "p5", title: "Coast weekend?", details: "Rent a place in Manzanita, split the cost.",
+        when: "This month", minPeople: 3, status: "polling", audience: "people", visibleTo: ["m1", "me", "m4"],
+        createdBy: "m1", createdAt: now - 30 * h, interested: ["m1", "m4"],
+        location: "Manzanita", durationMins: 240,
+        options: [{ id: "o1", startAt: at(11, 10) }, { id: "o2", startAt: at(18, 10) }, { id: "o3", startAt: at(25, 10) }],
+        votes: { m1: ["o1", "o2"], m4: ["o2"] } },
+      { id: "p6", title: "Trivia night", details: "Team name ideas welcome.",
+        when: "This week", minPeople: 3, status: "scheduled", audience: "everyone", visibleTo: ["m2"],
+        createdBy: "m2", createdAt: now - 4 * 24 * h, interested: ["m2", "m5", "m1"],
+        startAt: at(3, 19), durationMins: 120, location: "Migration Brewing, NE Glisan", options: [], votes: {} },
+      { id: "p7", title: "Pumpkin carving", details: "",
+        when: "This weekend", minPeople: 3, status: "scheduled", audience: "everyone", visibleTo: ["m3"],
+        createdBy: "m3", createdAt: now - 20 * 24 * h, interested: ["m3", "m1", "m6", "m4"],
+        startAt: at(-14, 16), durationMins: 180, location: "Priya's place", options: [], votes: {} }
+    ]
+  };
+}
+
+function load() {
+  try {
+    const raw = localStorage.getItem(KEY);
+    if (raw) return JSON.parse(raw);
+  } catch (e) { /* storage blocked: fall through to fresh data */ }
+  return seed();
+}
+
+export function createBackend() {
+  let state = load();
+  const listeners = { user: new Set(), members: new Set(), plans: new Set(), groups: new Set() };
+
+  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) { /* ignore */ } };
+  const canSee = (p, uid) => p.audience === "everyone" || p.visibleTo.includes(uid);
+  const copy = (x) => JSON.parse(JSON.stringify(x));
+  const emit = () => {
+    save();
+    listeners.user.forEach((cb) => cb(state.user));
+    listeners.members.forEach((cb) => cb({ ...state.members }));
+    listeners.plans.forEach(({ uid, cb }) =>
+      cb(copy(state.plans.filter((p) => canSee(p, uid)).sort((a, b) => b.createdAt - a.createdAt))));
+    listeners.groups.forEach(({ uid, cb }) => cb(copy(state.groups[uid] || [])));
+  };
+  const watch = (set, item) => { set.add(item); setTimeout(emit, 0); return () => set.delete(item); };
+  const wait = () => new Promise((r) => setTimeout(r, 120));
+  const err = (code) => Object.assign(new Error(code), { code });
+  const plan = (id) => state.plans.find((x) => x.id === id);
+
+  return {
+    isDemo: true,
+    demoInvite: DEMO_INVITE,
+
+    onUser: (cb) => watch(listeners.user, cb),
+    async signInWithGoogle() { await wait(); state.user = { uid: "me", name: "", email: "you@example.com" }; emit(); },
+    async signInWithEmail(email) { await wait(); state.user = { uid: "me", name: "", email }; emit(); },
+    async createAccount(name, email) { await wait(); state.user = { uid: "me", name, email }; emit(); },
+    async resetPassword() { await wait(); },
+    async signOut() { state.user = null; emit(); },
+
+    async getMembership(uid) { await wait(); return state.members[uid] || null; },
+    async joinClub(uid, name, inviteCode) {
+      await wait();
+      if (inviteCode.trim().toLowerCase() !== DEMO_INVITE) throw err("permission-denied");
+      state.members[uid] = { uid, name };
+      emit();
+    },
+    async updateName(uid, name) { state.members[uid].name = name; emit(); },
+    watchMembers: (cb) => watch(listeners.members, cb),
+
+    watchGroups: (uid, cb) => watch(listeners.groups, { uid, cb }),
+    async saveGroup(uid, name, memberIds) {
+      (state.groups[uid] ||= []).push({ id: "g" + Date.now(), name, memberIds });
+      state.groups[uid].sort((a, b) => a.name.localeCompare(b.name));
+      emit();
+    },
+    async deleteGroup(uid, groupId) {
+      state.groups[uid] = (state.groups[uid] || []).filter((g) => g.id !== groupId);
+      emit();
+    },
+
+    watchPlans: (uid, cb) => watch(listeners.plans, { uid, cb }),
+    async createPlan(uid, { title, details, when, minPeople, audience, visibleTo }) {
+      await wait();
+      state.plans.push({ id: "p" + Date.now(), title, details, when, minPeople, audience, visibleTo,
+        status: "idea", createdBy: uid, createdAt: Date.now(), interested: [uid] });
+      emit();
+    },
+    async setIn(uid, planId, isIn) {
+      const p = plan(planId); if (!p) return;
+      p.interested = p.interested.filter((u) => u !== uid);
+      if (isIn) p.interested.push(uid);
+      emit();
+    },
+    async planIt(planId, { options, location, durationMins }) {
+      const p = plan(planId); if (!p) return;
+      Object.assign(p, options.length === 1
+        ? { status: "scheduled", startAt: options[0].startAt, options: [], votes: {}, location, durationMins }
+        : { status: "polling", options, votes: {}, location, durationMins });
+      emit();
+    },
+    async vote(uid, planId, optionIds) {
+      const p = plan(planId); if (!p) return;
+      p.votes = { ...(p.votes || {}), [uid]: optionIds };
+      emit();
+    },
+    async lockTime(planId, startAt) {
+      const p = plan(planId); if (!p) return;
+      Object.assign(p, { status: "scheduled", startAt });
+      emit();
+    },
+    async deletePlan(planId) { state.plans = state.plans.filter((x) => x.id !== planId); emit(); },
+
+    resetDemo() { try { localStorage.removeItem(KEY); } catch (e) { /* ignore */ } state = seed(); emit(); }
+  };
+}

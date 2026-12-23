@@ -1,0 +1,808 @@
+// This Is Nice Social Club — app screens and behavior.
+// Prototype v2: ideas with "I'm in", choosing who sees an idea (everyone or
+// picked people, with private saved groups), time polls, scheduled events,
+// and "Add to calendar" for iPhone and Google Calendar.
+
+import { firebaseConfig } from "./firebase-config.js";
+
+const DEMO = !firebaseConfig.apiKey || firebaseConfig.apiKey.startsWith("PASTE");
+const { createBackend } = DEMO
+  ? await import("./backend-demo.js")
+  : await import("./backend-firebase.js");
+const api = createBackend(firebaseConfig);
+
+// ── App state ───────────────────────────────────────────────
+const freshDraft = () => ({ title: "", details: "", when: "This month", minPeople: 3, audience: "everyone", picked: new Set() });
+const S = {
+  user: undefined,       // signed-in account (undefined = still checking)
+  member: null,          // this person's club membership
+  members: {},           // uid → { name }
+  groups: [],            // my private saved groups
+  plans: [],             // everything I can see, newest first
+  plansLoaded: false,
+  tab: "ideas",
+  authMode: "signin",
+  authError: "",
+  joinError: "",
+  busy: false,
+  pending: new Set(),    // plan ids with a tap in flight
+  confirmDelete: null,   // plan id waiting for a second tap
+  draft: freshDraft(),
+  installPrompt: null,
+  installTipHidden: readLocal("nice-install-tip-hidden") === "1"
+};
+let unwatch = [];
+
+const $app = document.getElementById("app");
+const WHEN_OPTIONS = ["This week", "This weekend", "This month", "Sometime"];
+const LENGTHS = [[60, "1 hour"], [120, "2 hours"], [180, "3 hours"], [240, "4 hours"], [480, "All day-ish"]];
+
+// ── Small helpers ───────────────────────────────────────────
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+function readLocal(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+function writeLocal(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* ignore */ } }
+
+function timeAgo(ms) {
+  const s = Math.max(0, (Date.now() - ms) / 1000);
+  if (s < 60) return "just now";
+  const m = s / 60; if (m < 60) return `${Math.floor(m)}m ago`;
+  const h = m / 60; if (h < 24) return `${Math.floor(h)}h ago`;
+  const d = h / 24; if (d < 7) return `${Math.floor(d)}d ago`;
+  return new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+const fmtDay = (ms) => new Date(ms).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+const fmtTime = (ms) => new Date(ms).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+const fmtWhen = (ms) => `${fmtDay(ms)} · ${fmtTime(ms)}`;
+
+const FACE_COLORS = ["#E8613C", "#2F7A5B", "#7B5EA7", "#D08A1E", "#2F6E9E", "#B5466B", "#4C8C3A", "#8A5A44"];
+function faceColor(uid) {
+  let n = 0; for (const c of uid) n = (n * 31 + c.charCodeAt(0)) >>> 0;
+  return FACE_COLORS[n % FACE_COLORS.length];
+}
+function nameOf(uid) { return uid === S.user?.uid ? "You" : (S.members[uid]?.name || "Someone"); }
+function initials(name) {
+  return name.trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join("").toUpperCase() || "?";
+}
+function face(uid, small) {
+  const n = uid === S.user?.uid ? (S.members[uid]?.name || "You") : nameOf(uid);
+  return `<span class="face ${small ? "sm" : ""}" style="background:${faceColor(uid)}" title="${esc(n)}">${esc(initials(n))}</span>`;
+}
+function namesText(uids) {
+  const names = uids.map(nameOf);
+  return names.length <= 3 ? names.join(", ") : `${names.slice(0, 2).join(", ")} +${names.length - 2}`;
+}
+function meFirst(uids) {
+  const me = S.user.uid;
+  return uids.includes(me) ? [me, ...uids.filter((u) => u !== me)] : uids;
+}
+const otherMembers = () => Object.values(S.members)
+  .filter((m) => m.uid !== S.user.uid)
+  .sort((a, b) => a.name.localeCompare(b.name));
+
+let toastTimer;
+function toast(msg) {
+  const t = document.getElementById("toast");
+  t.textContent = msg; t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, 3200);
+}
+
+function friendlyError(e) {
+  const code = e?.code || e?.message || "";
+  const map = {
+    "auth/invalid-credential": "That email and password don't match. Try again or reset your password.",
+    "auth/wrong-password": "That password isn't right.",
+    "auth/user-not-found": "No account with that email yet. Tap “Create an account”.",
+    "auth/email-already-in-use": "There's already an account with that email. Try signing in instead.",
+    "auth/weak-password": "Pick a password with at least 6 characters.",
+    "auth/invalid-email": "That email address doesn't look right.",
+    "auth/missing-password": "Enter your password.",
+    "auth/popup-closed-by-user": "Google sign-in was closed before it finished.",
+    "auth/popup-blocked": "Your browser blocked the Google sign-in window. Try email instead.",
+    "auth/operation-not-allowed": "This sign-in method isn't turned on yet (see SETUP.md, step 4).",
+    "auth/network-request-failed": "No connection. Check your internet and try again.",
+    "permission-denied": "That didn't work. The app said you don't have permission.",
+    "unavailable": "You're offline. It'll sync when you're back online."
+  };
+  for (const k in map) if (code.includes(k)) return map[k];
+  console.error(e);
+  return "Something went wrong. Please try again.";
+}
+
+// ── Calendar links ──────────────────────────────────────────
+function endOf(p) { return p.startAt + (p.durationMins || 120) * 60000; }
+function utcStamp(ms) { return new Date(ms).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, ""); }
+function icsText(s) { return String(s || "").replace(/\\/g, "\\\\").replace(/\n/g, "\\n").replace(/[,;]/g, (c) => "\\" + c); }
+
+function googleCalendarUrl(p) {
+  const params = new URLSearchParams({
+    action: "TEMPLATE",
+    text: p.title,
+    dates: `${utcStamp(p.startAt)}/${utcStamp(endOf(p))}`,
+    details: `${p.details ? p.details + "\n\n" : ""}From This Is Nice Social Club`,
+    location: p.location || ""
+  });
+  return `https://calendar.google.com/calendar/render?${params}`;
+}
+function downloadIcs(p) {
+  const lines = [
+    "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//This Is Nice Social Club//EN", "CALSCALE:GREGORIAN", "METHOD:PUBLISH",
+    "BEGIN:VEVENT",
+    `UID:${p.id}@this-is-nice-social-club`,
+    `DTSTAMP:${utcStamp(Date.now())}`,
+    `DTSTART:${utcStamp(p.startAt)}`,
+    `DTEND:${utcStamp(endOf(p))}`,
+    `SUMMARY:${icsText(p.title)}`,
+    p.location ? `LOCATION:${icsText(p.location)}` : "",
+    `DESCRIPTION:${icsText((p.details ? p.details + "\n\n" : "") + "From This Is Nice Social Club")}`,
+    "BEGIN:VALARM", "ACTION:DISPLAY", "DESCRIPTION:Reminder", "TRIGGER:-PT2H", "END:VALARM",
+    "END:VEVENT", "END:VCALENDAR"
+  ].filter(Boolean).join("\r\n");
+  const url = URL.createObjectURL(new Blob([lines], { type: "text/calendar;charset=utf-8" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${p.title.replace(/[^\w\s-]/g, "").trim().slice(0, 40) || "event"}.ics`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+// ── Sign-in flow ────────────────────────────────────────────
+api.onUser(async (u) => {
+  const uid = u ? u.uid : null;
+  const prev = S.user === undefined ? undefined : (S.user ? S.user.uid : null);
+  if (uid === prev) return;
+  S.user = u;
+  stopWatching();
+  S.member = null;
+  if (!u) return render();
+  try { S.member = await api.getMembership(u.uid); } catch (e) { S.member = null; }
+  if (S.member) startWatching();
+  render();
+});
+
+function startWatching() {
+  stopWatching();
+  const uid = S.user.uid;
+  unwatch.push(api.watchMembers((m) => { S.members = m; render(); }));
+  unwatch.push(api.watchGroups(uid, (g) => { S.groups = g; render(); }));
+  unwatch.push(api.watchPlans(uid, (p) => { S.plans = p; S.plansLoaded = true; render(); },
+    (e) => toast(friendlyError(e))));
+}
+function stopWatching() {
+  unwatch.forEach((f) => { try { f(); } catch (e) { /* ignore */ } });
+  unwatch = [];
+  S.plans = []; S.plansLoaded = false; S.members = {}; S.groups = [];
+}
+
+// ── Rendering ───────────────────────────────────────────────
+function render() {
+  if (S.user === undefined) return;
+  if (!S.user) return renderSignIn();
+  if (!S.member) return renderJoin();
+  renderMain();
+}
+
+function renderSignIn() {
+  const create = S.authMode === "create";
+  $app.innerHTML = `
+    <main class="center-screen">
+      <div class="panel">
+        <div class="hero">
+          <img src="icons/icon-192.png" alt="">
+          <h1>This Is Nice<br>Social Club</h1>
+          <p>Post an idea. See who's in. Make it happen.</p>
+        </div>
+        ${DEMO ? `<div class="demo-banner"><span>Demo mode: any email and password will work.</span></div>` : ""}
+        <button class="btn secondary" data-action="google" ${S.busy ? "disabled" : ""}>Continue with Google</button>
+        <div class="or">or use email</div>
+        <form id="auth-form" novalidate>
+          ${create ? `<label class="field"><span>Your name</span>
+            <input class="input" name="name" autocomplete="name" maxlength="40" required></label>` : ""}
+          <label class="field"><span>Email</span>
+            <input class="input" name="email" type="email" autocomplete="email" required></label>
+          <label class="field"><span>Password ${create ? "<small>(6+ characters)</small>" : ""}</span>
+            <input class="input" name="password" type="password" autocomplete="${create ? "new-password" : "current-password"}" required></label>
+          ${S.authError ? `<p class="error">${esc(S.authError)}</p>` : ""}
+          <button class="btn" type="submit" ${S.busy ? "disabled" : ""}>${create ? "Create account" : "Sign in"}</button>
+        </form>
+        <p class="switch">
+          ${create
+            ? `Already have an account? <button data-action="mode-signin">Sign in</button>`
+            : `New here? <button data-action="mode-create">Create an account</button>
+               · <button data-action="forgot">Forgot password</button>`}
+        </p>
+      </div>
+    </main>`;
+}
+
+function renderJoin() {
+  const params = new URLSearchParams(location.search);
+  const invite = params.get("invite") || readLocal("nice-invite") || "";
+  $app.innerHTML = `
+    <main class="center-screen">
+      <div class="panel">
+        <div class="hero">
+          <img src="icons/icon-192.png" alt="">
+          <h1>Welcome in</h1>
+          <p>One last step: tell us your name and enter the club's invite code.</p>
+        </div>
+        <form id="join-form" novalidate>
+          <label class="field"><span>What should friends call you?</span>
+            <input class="input" name="name" maxlength="40" autocomplete="nickname" value="${esc(S.user.name)}" required></label>
+          <label class="field"><span>Invite code</span>
+            <input class="input" name="invite" autocapitalize="off" autocomplete="off" value="${esc(invite)}" required></label>
+          ${DEMO ? `<p class="hint" style="margin-top:-6px">Demo invite code: <b>${esc(api.demoInvite)}</b></p>` : ""}
+          ${S.joinError ? `<p class="error">${esc(S.joinError)}</p>` : ""}
+          <button class="btn" type="submit" ${S.busy ? "disabled" : ""}>Join the club</button>
+        </form>
+        <p class="switch">Signed in as ${esc(S.user.email)} · <button data-action="signout">Sign out</button></p>
+      </div>
+    </main>`;
+}
+
+function renderMain() {
+  const me = S.members[S.user.uid] || S.member;
+  const pollsForMe = S.plans.filter((p) => p.status === "polling" && p.interested.includes(S.user.uid)
+    && !(p.votes && p.votes[S.user.uid])).length;
+  $app.innerHTML = `
+    <div class="shell">
+      <header class="topbar">
+        <div class="brand">
+          <img src="icons/icon-192.png" alt="">
+          <div><h1>This Is Nice</h1><small>SOCIAL CLUB</small></div>
+        </div>
+        <button class="menu-btn face" style="background:${faceColor(S.user.uid)}; margin:0" data-action="profile"
+          aria-label="Your profile">${esc(initials(me.name || "?"))}</button>
+      </header>
+      ${DEMO ? `<div class="demo-banner"><span>Demo mode: data stays on this device.</span>
+        <button data-action="reset-demo">Reset</button></div>` : ""}
+      ${installTip()}
+      ${S.tab === "ideas" ? ideasTab() : S.tab === "events" ? eventsTab() : placeholderTab()}
+    </div>
+    ${S.tab === "ideas" ? `<button class="fab" data-action="new-idea"><span>+</span> Post an idea</button>` : ""}
+    <nav class="nav"><div class="nav-inner">
+      ${navBtn("ideas", "💡", "Ideas")}
+      ${navBtn("events", "📅", "Events", pollsForMe)}
+      ${navBtn("albums", "📸", "Albums")}
+    </div></nav>`;
+}
+
+function navBtn(id, ico, label, badge) {
+  return `<button data-action="tab" data-tab="${id}" ${S.tab === id ? 'aria-current="page"' : ""}>
+    <span class="ico">${ico}${badge ? `<b class="badge">${badge}</b>` : ""}</span>${label}</button>`;
+}
+
+function audienceLabel(p) {
+  if (p.audience === "everyone") return `<span class="aud">🌍 Everyone</span>`;
+  const n = p.visibleTo.length;
+  return `<span class="aud" title="${esc(namesText(meFirst(p.visibleTo)))}">🔒 ${n} ${n === 1 ? "person" : "people"}</span>`;
+}
+
+// ── Ideas tab ───────────────────────────────────────────────
+function ideasTab() {
+  const ideas = S.plans.filter((p) => p.status === "idea");
+  const head = `<div class="section-title"><h2>Ideas</h2><span>${ideas.length ? `${ideas.length} open` : ""}</span></div>`;
+  if (!S.plansLoaded) return head + `<p class="empty">Loading…</p>`;
+  if (!ideas.length) {
+    return head + `<div class="empty"><div class="big">🌤️</div><h2>No ideas yet</h2>
+      <p>Got something you'd like to do? Post it and see who's in.</p></div>`;
+  }
+  return head + ideas.map(ideaCard).join("");
+}
+
+function ideaCard(p) {
+  const uid = S.user.uid;
+  const count = p.interested.length;
+  const isIn = p.interested.includes(uid);
+  const ready = count >= p.minPeople;
+  const pct = Math.min(100, Math.round((count / p.minPeople) * 100));
+  const people = meFirst(p.interested);
+  const mine = p.createdBy === uid;
+
+  return `
+    <article class="card ${ready ? "ready" : ""}" data-plan="${esc(p.id)}">
+      <div class="card-head">
+        <h3>${esc(p.title)}</h3>
+        ${p.when ? `<span class="when-chip">${esc(p.when)}</span>` : ""}
+      </div>
+      ${p.details ? `<p class="details">${esc(p.details)}</p>` : ""}
+      <div class="meta">Posted by ${mine ? "you" : esc(nameOf(p.createdBy))} · ${timeAgo(p.createdAt)} · ${audienceLabel(p)}</div>
+      <div class="progress">
+        <div class="progress-label">
+          ${ready
+            ? `<span class="ready-note">🎉 Enough people are in!</span><span><b>${count}</b> in</span>`
+            : `<span><b>${count}</b> in</span><span>${p.minPeople - count} more to make it happen</span>`}
+        </div>
+        <div class="bar"><i style="width:${pct}%"></i></div>
+      </div>
+      <div class="card-foot">
+        <div class="faces">${people.slice(0, 5).map((u) => face(u)).join("")}<span class="names">${esc(namesText(people))}</span></div>
+        ${inButton(p, "I'm in")}
+      </div>
+      ${mine
+        ? `<div class="owner-row">
+            ${deleteButton(p, "Delete idea")}
+            <button class="small-btn ${ready ? "primary" : ""}" data-action="plan-it" data-id="${esc(p.id)}">📅 Pick a time</button>
+          </div>`
+        : ready ? `<p class="hint" style="margin:10px 0 0">Waiting on ${esc(nameOf(p.createdBy))} to pick a time.</p>` : ""}
+    </article>`;
+}
+
+function inButton(p, label) {
+  const isIn = p.interested.includes(S.user.uid);
+  return `<button class="in-btn ${isIn ? "on" : ""}" data-action="toggle-in" data-id="${esc(p.id)}"
+    aria-pressed="${isIn}" ${S.pending.has(p.id) ? "disabled" : ""}>${isIn ? "✓ " + label : label}</button>`;
+}
+function deleteButton(p, label) {
+  const confirming = S.confirmDelete === p.id;
+  return `<button class="link-btn ${confirming ? "danger" : ""}" data-action="delete" data-id="${esc(p.id)}">
+    ${confirming ? "Tap again to confirm" : label}</button>`;
+}
+
+// ── Events tab ──────────────────────────────────────────────
+function eventsTab() {
+  const now = Date.now();
+  const polls = S.plans.filter((p) => p.status === "polling");
+  const sched = S.plans.filter((p) => p.status === "scheduled");
+  const upcoming = sched.filter((p) => endOf(p) >= now).sort((a, b) => a.startAt - b.startAt);
+  const past = sched.filter((p) => endOf(p) < now).sort((a, b) => b.startAt - a.startAt);
+  let html = `<div class="section-title"><h2>Events</h2><span></span></div>`;
+  if (!S.plansLoaded) return html + `<p class="empty">Loading…</p>`;
+  if (!polls.length && !upcoming.length && !past.length) {
+    return html + `<div class="empty"><div class="big">📅</div><h2>Nothing scheduled yet</h2>
+      <p>When an idea gets enough people, whoever posted it picks a time and it shows up here.</p></div>`;
+  }
+  if (polls.length) html += `<h3 class="subhead">Picking a time</h3>` + polls.map(pollCard).join("");
+  if (upcoming.length) html += `<h3 class="subhead">Coming up</h3>` + upcoming.map(eventCard).join("");
+  if (past.length) html += `<h3 class="subhead">Past</h3>` + past.map(pastCard).join("");
+  return html;
+}
+
+function pollCard(p) {
+  const uid = S.user.uid;
+  const mine = p.createdBy === uid;
+  const isIn = p.interested.includes(uid);
+  const votes = p.votes || {};
+  const myVotes = votes[uid] || [];
+  const voters = Object.keys(votes).filter((u) => votes[u].length);
+  const best = Math.max(0, ...p.options.map((o) => Object.values(votes).filter((v) => v.includes(o.id)).length));
+
+  const rows = p.options.map((o) => {
+    const who = Object.keys(votes).filter((u) => votes[u].includes(o.id));
+    const picked = myVotes.includes(o.id);
+    return `<div class="opt ${who.length && who.length === best ? "top" : ""}">
+      <button class="opt-main" data-action="vote" data-id="${esc(p.id)}" data-opt="${esc(o.id)}" aria-pressed="${picked}"
+        ${!isIn || S.pending.has(p.id) ? "disabled" : ""}>
+        <span class="check">${picked ? "✓" : ""}</span>
+        <span class="opt-when"><b>${fmtDay(o.startAt)}</b><small>${fmtTime(o.startAt)}</small></span>
+        <span class="opt-who">${who.slice(0, 4).map((u) => face(u, true)).join("")}<em>${who.length}</em></span>
+      </button>
+      ${mine ? `<button class="small-btn primary lock" data-action="lock" data-id="${esc(p.id)}" data-opt="${esc(o.id)}">Pick this</button>` : ""}
+    </div>`;
+  }).join("");
+
+  return `
+    <article class="card" data-plan="${esc(p.id)}">
+      <div class="card-head"><h3>${esc(p.title)}</h3><span class="when-chip">Poll</span></div>
+      <div class="meta">${p.location ? `📍 ${esc(p.location)} · ` : ""}${mine ? "You're" : esc(nameOf(p.createdBy)) + " is"} picking a time · ${audienceLabel(p)}</div>
+      <p class="hint" style="margin:12px 0 8px">${isIn
+        ? "Tap every time that works for you."
+        : "Tap “I'm in” to vote on times."} ${voters.length} of ${p.interested.length} have voted.</p>
+      <div class="opts">${rows}</div>
+      <div class="card-foot">
+        <div class="faces">${meFirst(p.interested).slice(0, 5).map((u) => face(u)).join("")}
+          <span class="names">${esc(namesText(meFirst(p.interested)))}</span></div>
+        ${inButton(p, "I'm in")}
+      </div>
+      ${mine ? `<div class="owner-row">${deleteButton(p, "Cancel")}</div>` : ""}
+    </article>`;
+}
+
+function eventCard(p) {
+  const uid = S.user.uid;
+  const going = p.interested.includes(uid);
+  const mine = p.createdBy === uid;
+  const d = new Date(p.startAt);
+  return `
+    <article class="card event" data-plan="${esc(p.id)}">
+      <div class="event-top">
+        <div class="date-tile"><small>${d.toLocaleDateString(undefined, { month: "short" })}</small><b>${d.getDate()}</b>
+          <small>${d.toLocaleDateString(undefined, { weekday: "short" })}</small></div>
+        <div class="event-info">
+          <h3>${esc(p.title)}</h3>
+          <div class="meta" style="margin-top:4px">🕒 ${fmtTime(p.startAt)} – ${fmtTime(endOf(p))}</div>
+          ${p.location ? `<div class="meta" style="margin-top:2px">📍 ${esc(p.location)}</div>` : ""}
+        </div>
+      </div>
+      ${p.details ? `<p class="details">${esc(p.details)}</p>` : ""}
+      <div class="card-foot">
+        <div class="faces">${meFirst(p.interested).slice(0, 5).map((u) => face(u)).join("")}
+          <span class="names">${p.interested.length} going</span></div>
+        ${inButton(p, "I'm going")}
+      </div>
+      ${going ? `<div class="cal-row">
+          <span>Add to calendar:</span>
+          <button class="small-btn" data-action="ics" data-id="${esc(p.id)}">Apple / Outlook</button>
+          <a class="small-btn" href="${esc(googleCalendarUrl(p))}" target="_blank" rel="noopener">Google Calendar</a>
+        </div>` : ""}
+      <div class="owner-row">
+        <span class="meta" style="margin:0">${audienceLabel(p)}</span>
+        ${mine ? deleteButton(p, "Cancel event") : ""}
+      </div>
+    </article>`;
+}
+
+function pastCard(p) {
+  return `
+    <article class="card past">
+      <div class="card-head"><h3>${esc(p.title)}</h3><span class="when-chip muted">${fmtDay(p.startAt)}</span></div>
+      <div class="meta">${p.interested.length} went${p.location ? ` · ${esc(p.location)}` : ""}</div>
+      <p class="hint" style="margin:8px 0 0">📸 Photo albums are coming soon.</p>
+    </article>`;
+}
+
+function placeholderTab() {
+  return `<div class="placeholder"><div class="big">📸</div><h2>Albums are coming soon</h2>
+    <p>After an event, it turns into a shared photo album for everyone who went.</p></div>`;
+}
+
+function installTip() {
+  const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone;
+  if (standalone || S.installTipHidden) return "";
+  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  const msg = S.installPrompt
+    ? `Add Nice Club to your home screen. <button class="link-btn" style="color:var(--accent);font-weight:700" data-action="install">Install</button>`
+    : ios
+      ? `Add Nice Club to your home screen: tap <b>Share</b> <span aria-hidden="true">⬆︎</span>, then <b>Add to Home Screen</b>.`
+      : `Add Nice Club to your home screen: open the browser menu <b>⋮</b>, then <b>Add to Home screen</b> or <b>Install app</b>.`;
+  return `<div class="install-tip"><span>📲</span><p>${msg}</p>
+    <button data-action="hide-tip" aria-label="Dismiss">×</button></div>`;
+}
+
+// ── Bottom sheets (post idea, pick a time, profile) ─────────
+const sheet = document.createElement("dialog");
+sheet.className = "sheet";
+document.body.appendChild(sheet);
+let sheetKind = null;     // "idea" | "plan" | "profile"
+let planDraft = null;     // for the "pick a time" sheet
+
+function sheetHead(title) {
+  return `<div class="sheet-head"><h2>${title}</h2>
+    <button type="button" class="x" data-sheet="close" aria-label="Close">×</button></div>`;
+}
+
+// Post an idea
+function renderIdeaSheet() {
+  const d = S.draft;
+  const others = otherMembers();
+  const picking = d.audience === "people";
+  sheet.innerHTML = `
+    <form class="sheet-body" id="idea-form" novalidate>
+      ${sheetHead("Post an idea")}
+      <label class="field"><span>What do you want to do?</span>
+        <input class="input" name="title" maxlength="100" placeholder="Hike sometime this month?" value="${esc(d.title)}" required></label>
+      <label class="field"><span>Details <small>(optional)</small></span>
+        <textarea class="input" name="details" maxlength="1000" placeholder="Where, what to bring, any ideas…">${esc(d.details)}</textarea></label>
+      <div class="field"><span>Roughly when?</span>
+        <div class="chips">${WHEN_OPTIONS.map((w) =>
+          `<button type="button" class="chip" data-sheet="when" data-val="${w}" aria-pressed="${d.when === w}">${w}</button>`).join("")}</div></div>
+      <div class="field"><span>How many people to make it happen? <small>(including you)</small></span>
+        <div class="stepper">
+          <button type="button" data-sheet="step" data-val="-1" aria-label="Fewer">−</button>
+          <output>${d.minPeople}</output>
+          <button type="button" data-sheet="step" data-val="1" aria-label="More">+</button>
+        </div></div>
+      <div class="field"><span>Who's it for?</span>
+        <div class="seg">
+          <button type="button" data-sheet="audience" data-val="everyone" aria-pressed="${!picking}">🌍 Everyone</button>
+          <button type="button" data-sheet="audience" data-val="people" aria-pressed="${picking}">🔒 Choose people</button>
+        </div>
+        ${picking ? `
+          <div class="picker">
+            ${S.groups.length ? `<p class="mini-label">Your groups</p>
+              <div class="chips">${S.groups.map((g) => {
+                const all = g.memberIds.length && g.memberIds.every((u) => d.picked.has(u));
+                return `<button type="button" class="chip" data-sheet="group" data-val="${esc(g.id)}" aria-pressed="${all}">👥 ${esc(g.name)}</button>`;
+              }).join("")}</div>` : ""}
+            <p class="mini-label">People <small>(${d.picked.size} picked)</small></p>
+            <div class="chips">${others.map((m) =>
+              `<button type="button" class="chip person" data-sheet="person" data-val="${esc(m.uid)}" aria-pressed="${d.picked.has(m.uid)}">
+                ${face(m.uid, true)}${esc(m.name)}</button>`).join("") || `<p class="hint">No one else has joined yet.</p>`}</div>
+            ${d.picked.size ? `<div class="save-group">
+              <input class="input" id="group-name" maxlength="40" placeholder="Name this list, e.g. Hiking crew">
+              <button type="button" class="small-btn" data-sheet="save-group">Save as group</button></div>
+              <p class="hint" style="margin:6px 0 0">Groups are private. Only you can see them.</p>` : ""}
+          </div>` : `<p class="hint" style="margin:8px 0 0">Everyone in the club will see this idea.</p>`}
+      </div>
+      <p class="error" id="sheet-error" hidden></p>
+      <button class="btn" type="submit">Post idea</button>
+    </form>`;
+}
+
+// Pick a time (creator only)
+function blankOption() { return { id: "o" + Math.random().toString(36).slice(2, 8), value: "" }; }
+function renderPlanSheet() {
+  const p = S.plans.find((x) => x.id === planDraft.planId);
+  if (!p) return sheet.close();
+  const filled = planDraft.options.filter((o) => o.value).length;
+  sheet.innerHTML = `
+    <form class="sheet-body" id="plan-form" novalidate>
+      ${sheetHead("Pick a time")}
+      <p class="hint" style="margin:-8px 0 14px">for <b>${esc(p.title)}</b>. Add one time to schedule it now, or a few to let people vote.</p>
+      <div class="field"><span>Time options</span>
+        ${planDraft.options.map((o, i) => `
+          <div class="time-row">
+            <input class="input" type="datetime-local" data-opt="${o.id}" value="${esc(o.value)}" aria-label="Option ${i + 1}">
+            ${planDraft.options.length > 1 ? `<button type="button" class="x" data-sheet="remove-opt" data-val="${o.id}" aria-label="Remove">×</button>` : ""}
+          </div>`).join("")}
+        ${planDraft.options.length < 5 ? `<button type="button" class="link-btn" data-sheet="add-opt">+ Add another option</button>` : ""}
+      </div>
+      <label class="field"><span>Where? <small>(optional)</small></span>
+        <input class="input" name="location" maxlength="120" placeholder="Trailhead, someone's place, address…" value="${esc(planDraft.location)}"></label>
+      <label class="field"><span>About how long?</span>
+        <select class="input" name="duration">${LENGTHS.map(([v, l]) =>
+          `<option value="${v}" ${planDraft.durationMins === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>
+      <p class="error" id="sheet-error" hidden></p>
+      <button class="btn" type="submit">${filled > 1 ? `Send a poll with ${filled} times` : "Schedule it"}</button>
+    </form>`;
+}
+
+function renderProfileSheet() {
+  const me = S.members[S.user.uid] || S.member;
+  sheet.innerHTML = `
+    <form class="sheet-body" id="profile-form" novalidate>
+      ${sheetHead("You")}
+      <label class="field"><span>Your name in the club</span>
+        <input class="input" name="name" maxlength="40" value="${esc(me.name)}" required></label>
+      <button class="btn" type="submit">Save name</button>
+      <div class="field" style="margin-top:22px"><span>Your private groups</span>
+        ${S.groups.length ? S.groups.map((g) => `
+          <div class="group-row"><div><b>👥 ${esc(g.name)}</b><br><small class="hint">${esc(namesText(g.memberIds))}</small></div>
+            <button type="button" class="link-btn" data-sheet="delete-group" data-val="${esc(g.id)}">Delete</button></div>`).join("")
+          : `<p class="hint">None yet. When you post an idea, choose people, then tap “Save as group”.</p>`}
+      </div>
+      <button class="btn secondary" type="button" data-sheet="signout">Sign out</button>
+      <p class="hint" style="text-align:center;margin-top:14px">Signed in as ${esc(S.user.email)}</p>
+    </form>`;
+}
+
+function openSheet(kind) {
+  sheetKind = kind;
+  ({ idea: renderIdeaSheet, plan: renderPlanSheet, profile: renderProfileSheet })[kind]();
+  if (!sheet.open) sheet.showModal();
+}
+function rerenderSheet() {
+  // Keep scroll position when the sheet redraws.
+  const body = sheet.querySelector(".sheet-body");
+  const y = sheet.scrollTop;
+  if (body) openSheet(sheetKind);
+  sheet.scrollTop = y;
+}
+function sheetError(msg) {
+  const el = sheet.querySelector("#sheet-error");
+  if (el) { el.textContent = msg; el.hidden = false; }
+}
+
+sheet.addEventListener("click", async (e) => {
+  if (e.target === sheet) return sheet.close();
+  const el = e.target.closest("[data-sheet]");
+  if (!el) return;
+  const val = el.dataset.val;
+  const d = S.draft;
+  switch (el.dataset.sheet) {
+    case "close": sheet.close(); break;
+    case "when": d.when = val; rerenderSheet(); break;
+    case "step": d.minPeople = Math.min(40, Math.max(2, d.minPeople + Number(val))); rerenderSheet(); break;
+    case "audience": d.audience = val; rerenderSheet(); break;
+    case "person": d.picked.has(val) ? d.picked.delete(val) : d.picked.add(val); rerenderSheet(); break;
+    case "group": {
+      const g = S.groups.find((x) => x.id === val);
+      if (!g) break;
+      const ids = g.memberIds.filter((u) => S.members[u] && u !== S.user.uid);
+      const all = ids.every((u) => d.picked.has(u));
+      ids.forEach((u) => (all ? d.picked.delete(u) : d.picked.add(u)));
+      rerenderSheet();
+      break;
+    }
+    case "save-group": {
+      const name = sheet.querySelector("#group-name").value.trim();
+      if (!name) { sheet.querySelector("#group-name").focus(); break; }
+      try { await api.saveGroup(S.user.uid, name, [...d.picked]); toast(`Saved “${name}”`); rerenderSheet(); }
+      catch (ex) { sheetError(friendlyError(ex)); }
+      break;
+    }
+    case "delete-group":
+      try { await api.deleteGroup(S.user.uid, val); rerenderSheet(); } catch (ex) { toast(friendlyError(ex)); }
+      break;
+    case "add-opt": planDraft.options.push(blankOption()); rerenderSheet(); break;
+    case "remove-opt": planDraft.options = planDraft.options.filter((o) => o.id !== val); rerenderSheet(); break;
+    case "signout": sheet.close(); api.signOut(); break;
+  }
+});
+
+sheet.addEventListener("input", (e) => {
+  const t = e.target;
+  if (sheetKind === "idea" && t.name === "title") S.draft.title = t.value;
+  if (sheetKind === "idea" && t.name === "details") S.draft.details = t.value;
+  if (sheetKind === "plan") {
+    if (t.dataset.opt) {
+      planDraft.options.find((o) => o.id === t.dataset.opt).value = t.value;
+      const n = planDraft.options.filter((o) => o.value).length;
+      sheet.querySelector('[type="submit"]').textContent = n > 1 ? `Send a poll with ${n} times` : "Schedule it";
+    }
+    if (t.name === "location") planDraft.location = t.value;
+    if (t.name === "duration") planDraft.durationMins = Number(t.value);
+  }
+});
+sheet.addEventListener("change", (e) => {
+  if (sheetKind === "plan" && e.target.name === "duration") planDraft.durationMins = Number(e.target.value);
+});
+
+sheet.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const btn = e.target.querySelector('[type="submit"]');
+  const uid = S.user.uid;
+
+  if (sheetKind === "idea") {
+    const d = S.draft;
+    const title = d.title.trim();
+    if (!title) return sheetError("Give your idea a short title.");
+    if (d.audience === "people" && !d.picked.size) return sheetError("Pick at least one person, or choose Everyone.");
+    btn.disabled = true;
+    try {
+      await api.createPlan(uid, {
+        title, details: d.details.trim(), when: d.when, minPeople: d.minPeople,
+        audience: d.audience,
+        visibleTo: d.audience === "people" ? [uid, ...d.picked] : [uid]
+      });
+      S.draft = freshDraft();
+      sheet.close();
+      toast("Idea posted! 🎈");
+    } catch (ex) { sheetError(friendlyError(ex)); btn.disabled = false; }
+  }
+
+  if (sheetKind === "plan") {
+    const options = planDraft.options.filter((o) => o.value)
+      .map((o) => ({ id: o.id, startAt: new Date(o.value).getTime() }))
+      .sort((a, b) => a.startAt - b.startAt);
+    if (!options.length) return sheetError("Add at least one date and time.");
+    if (options.some((o) => o.startAt < Date.now())) return sheetError("One of those times is in the past.");
+    btn.disabled = true;
+    try {
+      await api.planIt(planDraft.planId, { options, location: planDraft.location.trim(), durationMins: planDraft.durationMins });
+      sheet.close();
+      S.tab = "events"; render();
+      toast(options.length === 1 ? "It's on! 📅" : "Poll sent: friends can vote now 🗳️");
+    } catch (ex) { sheetError(friendlyError(ex)); btn.disabled = false; }
+  }
+
+  if (sheetKind === "profile") {
+    const name = e.target.name.value.trim();
+    if (!name) return;
+    try { await api.updateName(uid, name); toast("Saved"); } catch (ex) { toast(friendlyError(ex)); }
+  }
+});
+
+// ── Taps on the main screen ─────────────────────────────────
+$app.addEventListener("click", async (e) => {
+  const el = e.target.closest("[data-action]");
+  if (!el) return;
+  const action = el.dataset.action;
+  const id = el.dataset.id;
+  const p = id ? S.plans.find((x) => x.id === id) : null;
+  if (action !== "delete" && S.confirmDelete) { S.confirmDelete = null; render(); }
+
+  switch (action) {
+    case "google":
+      S.busy = true; S.authError = ""; render();
+      try { await api.signInWithGoogle(); } catch (ex) { S.authError = friendlyError(ex); }
+      S.busy = false; render();
+      break;
+    case "mode-create": S.authMode = "create"; S.authError = ""; render(); break;
+    case "mode-signin": S.authMode = "signin"; S.authError = ""; render(); break;
+    case "forgot": {
+      const email = $app.querySelector('[name="email"]')?.value.trim();
+      if (!email) { S.authError = "Type your email above first, then tap “Forgot password”."; render(); break; }
+      try { await api.resetPassword(email); toast("Check your email for a reset link."); }
+      catch (ex) { S.authError = friendlyError(ex); render(); }
+      break;
+    }
+    case "signout": api.signOut(); break;
+    case "profile": openSheet("profile"); break;
+    case "new-idea": openSheet("idea"); sheet.querySelector('[name="title"]').focus(); break;
+    case "plan-it":
+      planDraft = { planId: id, options: [blankOption()], location: "", durationMins: 120 };
+      openSheet("plan");
+      break;
+    case "tab": S.tab = el.dataset.tab; render(); window.scrollTo(0, 0); break;
+    case "reset-demo": api.resetDemo(); toast("Demo data reset"); break;
+    case "hide-tip": S.installTipHidden = true; writeLocal("nice-install-tip-hidden", "1"); render(); break;
+    case "install":
+      if (S.installPrompt) { S.installPrompt.prompt(); S.installPrompt = null; render(); }
+      break;
+
+    case "toggle-in": {
+      if (!p || S.pending.has(id)) break;
+      const join = !p.interested.includes(S.user.uid);
+      S.pending.add(id); render();
+      try {
+        await api.setIn(S.user.uid, id, join);
+        if (join && p.status === "scheduled") toast("You're going! Add it to your calendar below. 📅");
+        else if (join && p.status === "idea" && p.interested.length + 1 === p.minPeople) toast("That's enough people, it's happening! 🎉");
+      } catch (ex) { toast(friendlyError(ex)); }
+      S.pending.delete(id); render();
+      break;
+    }
+    case "vote": {
+      if (!p || S.pending.has(id)) break;
+      const mine = new Set((p.votes || {})[S.user.uid] || []);
+      mine.has(el.dataset.opt) ? mine.delete(el.dataset.opt) : mine.add(el.dataset.opt);
+      S.pending.add(id); render();
+      try { await api.vote(S.user.uid, id, [...mine]); } catch (ex) { toast(friendlyError(ex)); }
+      S.pending.delete(id); render();
+      break;
+    }
+    case "lock": {
+      const opt = p?.options.find((o) => o.id === el.dataset.opt);
+      if (!opt) break;
+      try { await api.lockTime(id, opt.startAt); toast(`Locked in: ${fmtWhen(opt.startAt)} 📅`); }
+      catch (ex) { toast(friendlyError(ex)); }
+      break;
+    }
+    case "ics": if (p) downloadIcs(p); break;
+    case "delete": {
+      if (S.confirmDelete !== id) { S.confirmDelete = id; render(); break; }
+      S.confirmDelete = null;
+      try { await api.deletePlan(id); toast("Deleted"); } catch (ex) { toast(friendlyError(ex)); render(); }
+      break;
+    }
+  }
+});
+
+$app.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = e.target;
+  if (f.id === "auth-form") {
+    const email = f.email.value.trim(), password = f.password.value;
+    const name = f.name ? f.name.value.trim() : "";
+    if (S.authMode === "create" && !name) { S.authError = "Tell us your name."; return render(); }
+    if (!email || !password) { S.authError = "Enter your email and password."; return render(); }
+    S.busy = true; S.authError = ""; render();
+    try {
+      if (S.authMode === "create") await api.createAccount(name, email, password);
+      else await api.signInWithEmail(email, password);
+    } catch (ex) { S.authError = friendlyError(ex); }
+    S.busy = false; render();
+  }
+  if (f.id === "join-form") {
+    const name = f.name.value.trim(), code = f.invite.value.trim();
+    if (!name || !code) { S.joinError = "Enter your name and the invite code."; return render(); }
+    S.busy = true; S.joinError = ""; render();
+    try {
+      await api.joinClub(S.user.uid, name, code);
+      writeLocal("nice-invite", code);
+      S.member = await api.getMembership(S.user.uid);
+      startWatching();
+      toast(`Welcome to the club, ${name}! 👋`);
+    } catch (ex) {
+      S.joinError = String(ex?.code || "").includes("permission-denied")
+        ? "That invite code didn't work. Double-check it with whoever invited you."
+        : friendlyError(ex);
+    }
+    S.busy = false; render();
+  }
+});
+
+// ── Installable app bits ────────────────────────────────────
+window.addEventListener("beforeinstallprompt", (e) => {
+  e.preventDefault();
+  S.installPrompt = e;
+  render();
+});
+if ("serviceWorker" in navigator && location.protocol === "https:") {
+  navigator.serviceWorker.register("sw.js").catch(() => { /* app still works without it */ });
+}
+// Keep "5m ago" labels fresh.
+setInterval(() => { if (S.member && !sheet.open) render(); }, 60000);

@@ -1,1 +1,53 @@
-# nice-club
+# This Is Nice Social Club — prototype
+
+A small app for a friend group: post an idea → friends tap **I'm in** → pick a time → event → shared photo album.
+
+**What works now (prototype v2)**
+- Sign in, then join the club with an invite code
+- Post ideas with a "when" and how many people it takes
+- **Choose who sees it:** everyone in the club, or specific people. People who aren't picked never see the idea.
+- **Private saved groups** ("Hiking crew") to pick people quickly. Only you can see your groups.
+- **Pick a time:** whoever posted the idea adds one time to schedule it, or several to run a quick poll. Friends tick the times that work; the poster taps "Pick this."
+- **Events tab:** polls, upcoming events, past events
+- **Add to calendar** once you're going: "Apple / Outlook" (an .ics file that opens the iPhone's Add Event screen) or "Google Calendar" (opens Google Calendar pre-filled)
+
+To get it running, follow **SETUP.md**. Already set it up? Re-paste `firestore.rules` into Firebase (the rules changed) and upload the new files.
+
+## Files
+
+| File | What it does |
+|---|---|
+| `index.html` | The page that loads the app |
+| `styles.css` | Colors, fonts, layout (light and dark mode) |
+| `app.js` | Screens and what happens when you tap things |
+| `firebase-config.js` | **You edit this once** with your Firebase keys. While it's blank, the app runs in demo mode. |
+| `backend-firebase.js` | Talks to Firebase (sign-in and database) |
+| `backend-demo.js` | Pretend backend for demo mode, with sample friends, a poll, and events |
+| `firestore.rules` | Security rules: who can read and change what. Paste into the Firebase console. |
+| `manifest.webmanifest`, `sw.js`, `icons/` | Let people install it on their home screen and open it offline |
+
+## Data structure (Firestore)
+
+```
+settings/invite                  { code }                       ← only editable in the Firebase console
+members/{uid}                    { name, inviteCode, joinedAt }
+members/{uid}/groups/{groupId}   { name, memberIds[] }           ← private to that member
+plans/{planId}                   { title, details, when, minPeople,
+                                   audience: "everyone" | "people",
+                                   visibleTo: [uids]  (always includes the poster),
+                                   status: "idea" | "polling" | "scheduled",
+                                   createdBy, createdAt, interested: [uids],
+                                   options: [{ id, startAt }], votes: { uid: [optionIds] },
+                                   startAt, durationMins, location }
+```
+
+Known prototype limits:
+- An idea for "Choose people" keeps the list it was posted with. Adding someone to a saved group later doesn't add them to ideas you already posted.
+- Only the poster can pick the time, cancel, or delete.
+- Calendar entries are copies. If an event's time changes later, people need to re-add it.
+
+## Later ideas (not built)
+- **Friends and connections:** replace "one club with an invite code" with people connecting to each other, so friends-of-friends can be included and everyone sees the invites from the circles around them.
+- Reminders (push notifications; on iPhone these need the app added to the home screen)
+- Photo albums after events (needs Firebase's card-required plan or another photo service)
+- Store apps (wrap with Capacitor)

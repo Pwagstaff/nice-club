@@ -1,0 +1,129 @@
+rules_version = '2';
+
+// This Is Nice Social Club — Firestore security rules
+// Paste this whole file into Firebase console → Firestore Database → Rules → Publish.
+//
+// How privacy works:
+//  • Anyone can create an account, but they see nothing until they join the
+//    club with the invite code (kept in settings/invite, unreadable by users).
+//  • An idea is either for "everyone" in the club, or only for the people
+//    listed in its visibleTo. Nobody else can read it at all.
+//  • Each person's saved groups are private to them.
+//  • People can only change their own things (their "I'm in", their votes,
+//    their name). Only an idea's creator can schedule or delete it.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+    function isMember() {
+      return signedIn() &&
+        exists(/databases/$(database)/documents/members/$(request.auth.uid));
+    }
+    function inviteCode() {
+      return get(/databases/$(database)/documents/settings/invite).data.code;
+    }
+    function validName(n) {
+      return n is string && n.size() >= 1 && n.size() <= 40;
+    }
+
+    // Club settings (invite code). Only editable in the Firebase console.
+    match /settings/{docId} {
+      allow read, write: if false;
+    }
+
+    // One doc per member, id = their account uid.
+    match /members/{uid} {
+      allow get: if signedIn() && request.auth.uid == uid;   // "am I a member yet?"
+      allow read: if isMember();
+      allow create: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['name', 'inviteCode', 'joinedAt'])
+        && validName(request.resource.data.name)
+        && request.resource.data.inviteCode == inviteCode()
+        && request.resource.data.joinedAt == request.time;
+      allow update: if signedIn() && request.auth.uid == uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name'])
+        && validName(request.resource.data.name);
+      allow delete: if false;
+
+      // Personal saved groups: private to their owner.
+      match /groups/{groupId} {
+        allow read, delete: if isMember() && request.auth.uid == uid;
+        allow create, update: if isMember() && request.auth.uid == uid
+          && request.resource.data.keys().hasOnly(['name', 'memberIds'])
+          && validName(request.resource.data.name)
+          && request.resource.data.memberIds is list
+          && request.resource.data.memberIds.size() <= 200;
+      }
+    }
+
+    // A plan starts as an idea, can become a time poll, then a scheduled event.
+    match /plans/{planId} {
+      function canSee(data) {
+        return data.audience == 'everyone' || request.auth.uid in data.visibleTo;
+      }
+      function isCreator() {
+        return resource.data.createdBy == request.auth.uid;
+      }
+      function onlyChanged(keys) {
+        return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys);
+      }
+      function joining() {
+        let before = resource.data.interested;
+        let after = request.resource.data.interested;
+        return !(request.auth.uid in before)
+          && request.auth.uid in after
+          && after.size() == before.size() + 1
+          && after.hasAll(before);
+      }
+      function leaving() {
+        let before = resource.data.interested;
+        let after = request.resource.data.interested;
+        return request.auth.uid in before
+          && !(request.auth.uid in after)
+          && after.size() == before.size() - 1
+          && before.hasAll(after);
+      }
+      function votingOnlyForMe() {
+        return resource.data.status == 'polling'
+          && request.resource.data.votes.diff(resource.data.get('votes', {}))
+               .affectedKeys().hasOnly([request.auth.uid]);
+      }
+
+      allow read: if isMember() && canSee(resource.data);
+
+      allow create: if isMember()
+        && request.resource.data.keys().hasOnly(['title', 'details', 'when', 'minPeople', 'status',
+             'createdBy', 'createdAt', 'interested', 'audience', 'visibleTo'])
+        && request.resource.data.title is string
+        && request.resource.data.title.size() >= 1 && request.resource.data.title.size() <= 100
+        && request.resource.data.details is string && request.resource.data.details.size() <= 1000
+        && request.resource.data.when is string && request.resource.data.when.size() <= 40
+        && request.resource.data.minPeople is int
+        && request.resource.data.minPeople >= 2 && request.resource.data.minPeople <= 40
+        && request.resource.data.status == 'idea'
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.interested == [request.auth.uid]
+        && request.resource.data.audience in ['everyone', 'people']
+        && request.resource.data.visibleTo is list
+        && request.auth.uid in request.resource.data.visibleTo
+        && request.resource.data.visibleTo.size() <= 200;
+
+      allow update: if isMember() && canSee(resource.data) && (
+        // "I'm in" / "I'm out": anyone who can see it, only for themselves.
+        (onlyChanged(['interested']) && (joining() || leaving()))
+        // Voting on poll times: only your own votes.
+        || (onlyChanged(['votes']) && votingOnlyForMe())
+        // The creator plans it: sets times, location, length, locks a time.
+        || (isCreator()
+            && onlyChanged(['status', 'options', 'votes', 'startAt', 'durationMins', 'location'])
+            && request.resource.data.status in ['idea', 'polling', 'scheduled', 'done'])
+      );
+
+      allow delete: if isMember() && isCreator();
+    }
+  }
+}
