@@ -4,7 +4,9 @@ A small app for a friend group: post an idea → friends tap **I'm in** → pick
 
 **What works now (prototype v5)**
 - **Three looks:** Shoebox, Trailhead and Rec League. Everyone picks their own with the palette button; it's saved on that phone
-- Sign in, then join the club with an invite code
+- Sign in, then join with a personal invite, or ask to join and wait for the owner to say yes
+- **People page** (owner only, under your profile picture): approve or turn down requests, text personal invites that work once, remove people or let them back in, and look at reports
+- **Report** a comment, photo, Wall post, idea or event. Only the owner sees it, with a copy of what was reported, and can remove it or keep it
 - Post ideas with a rough "when" or a certain date (time optional), and how many people it takes
 - **Choose who sees it:** everyone in the club, or specific people. People who aren't picked never see the idea.
 - **Private saved groups** ("Hiking crew") to pick people quickly. Only you can see your groups.
@@ -38,14 +40,19 @@ To get it running, follow **SETUP.md**. Already set it up? Re-paste `firestore.r
 | `firestore.rules` | Security rules: who can read and change what. Paste into the Firebase console. |
 | `functions/` | Runs on Firebase and sends the notifications. `notify.js` decides who hears what. `repeat.js` works out repeating dates and is also used by the app. |
 | `deploy.sh`, `firebase.json`, `.firebaserc`, `firestore.indexes.json` | Send the rules, indexes and functions to Firebase in one step |
+| `set-owner.mjs` | Run by `deploy.sh`: asks once who runs the club |
 | `storage.rules` | Security rules for photo files. Paste into the Firebase console under Storage. |
 | `manifest.webmanifest`, `sw.js`, `icons/` | Let people install it on their home screen and open it offline |
 
 ## Data structure (Firestore)
 
 ```
-settings/invite                  { code }                       ← only editable in the Firebase console
-members/{uid}                    { name, inviteCode, joinedAt }
+settings/admin                   { uids }                        ← who runs the club; set by deploy.sh or in the Firebase console
+members/{uid}                    { name, joinedAt, invite }      ← invite: the personal code they used, if any
+requests/{uid}                   { name, email, verified, at }   ← asking to join; the owner sees these
+invites/{code}                   { name, by, at, expires, usedBy, usedAt }  ← each works once, for 30 days
+removed/{uid}                    { name, at }                    ← can't join or ask again until the owner lets them
+reports/{uid}_{item}             { kind, post, item, by, text or thumb, from, at, decision }  ← decision "remove": functions/ takes it down
 members/{uid}/groups/{groupId}   { name, memberIds[] }           ← private to that member
 plans/{planId}                   { title, details, when, minPeople,
                                    audience: "everyone" | "people",
@@ -82,5 +89,5 @@ Known prototype limits:
 - **Friends-only wall posts:** post with audience "friends" and the friends' ids in `visibleTo`. The rules and lists already handle it; it needs a friends list and a choice on the post form.
 - **Take a photo down:** let people who were at an event ask for a photo to be removed
 - **Stars:** privately star people, and invite friends, starred people or both
-- **Friends and connections:** replace "one club with an invite code" with people connecting to each other, so friends-of-friends can be included and everyone sees the invites from the circles around them.
+- **Friends and connections:** replace "one club" with people connecting to each other, so friends-of-friends can be included and everyone sees the invites from the circles around them.
 - Store apps (wrap with Capacitor)

@@ -12,7 +12,7 @@ About 30–40 minutes, all in a web browser. **Everything here is free, and Fire
 3. Go to **Settings → Pages**. Under "Build and deployment", set **Source: Deploy from a branch**, **Branch: main**, **folder: / (root)**, then **Save**.
 4. Wait a minute or two, then open `https://YOUR-GITHUB-USERNAME.github.io/nice-club/`.
 
-You're now in **demo mode**: sign in with any email, use invite code **`nice`**, and click around. In demo mode, data only lives on the phone or computer you're using.
+You're now in **demo mode**: sign in with any email, tap **Ask to join**, and click around. In demo mode, data only lives on the phone or computer you're using.
 
 ---
 
@@ -55,13 +55,7 @@ Your project starts on the **Spark (free) plan**. Leave it there for now.
 2. Pick a location. **`us-west1 (Oregon)`** is a good choice. You can't change it later.
 3. Choose **Start in production mode** and click **Create**.
 4. Open the **Rules** tab. Delete what's there, paste in the whole contents of **`firestore.rules`**, and click **Publish**.
-5. Open the **Data** tab to set your invite code:
-   - Click **+ Start collection**. Collection ID: `settings`. Click **Next**.
-   - Document ID: `invite`.
-   - Add one field: name **`code`**, type **string**, value: your secret code (for example `sunshine-2027`).
-   - Click **Save**.
-
-6. Open the **Indexes** tab and add two composite indexes on the collection `plans` (scope: Collection). They let the app skip past events until someone asks for them.
+5. Open the **Indexes** tab and add two composite indexes on the collection `plans` (scope: Collection). They let the app skip past events until someone asks for them.
    - `audience` Ascending, `activeUntil` Descending
    - `visibleTo` Arrays, `activeUntil` Descending
 
@@ -70,17 +64,17 @@ Your project starts on the **Spark (free) plan**. Leave it there for now.
 ## Step 6 — Join your own club
 
 1. Open `https://YOUR-GITHUB-USERNAME.github.io/nice-club/`. The demo banner should be gone. (If it's still there, wait a minute and refresh.)
-2. Create an account, enter your name and invite code, and post your first idea.
+2. Create an account and tap **Ask to join**.
+3. You're the first one in, so let yourself in: in Firebase, open Firestore → Data → `requests` and copy your document's ID. Start a collection `members` with a document of that same ID, a string field **`name`** and a timestamp field **`joinedAt`** (today).
+4. Start a collection `settings` with a document `admin` and one field **`uids`**, type **array**, holding that same ID. (Or skip this: `deploy.sh` in step 9 asks who runs the club.)
 
 ---
 
 ## Step 7 — Invite friends
 
-Send them this link. It fills in the invite code for them:
+Tap your picture, then **People**. Type their name and number, and **Text the invite** opens your phone's messages with a personal link in it. It works once and gets them in without asking you.
 
-```
-https://YOUR-GITHUB-USERNAME.github.io/nice-club/?invite=YOUR-CODE
-```
+You can also share the plain address of the app. People who come that way ask to join, and you get a notification to say yes or no.
 
 **Adding it to the home screen**
 - **Android (Chrome):** open the link, tap **Install** on the app's tip card (or ⋮ menu → **Add to Home screen / Install app**).
@@ -120,13 +114,12 @@ Friends turn notifications on for each phone. On iPhone, that only works from th
 | To… | Do this |
 |---|---|
 | Update the app | Edit or upload files on GitHub. Friends get the new version the next time they open the app (sometimes it takes two opens). |
-| Remove someone | Firestore → Data → `members` → delete their document. Then change the invite code so they can't rejoin. |
-| Change the invite code | Firestore → Data → `settings` → `invite` → edit `code`. People who already joined stay in. |
-| Delete an idea someone posted | Firestore → Data → `plans` → delete the document. |
+| Approve, invite or remove someone | In the app: your picture → **People**. |
+| Take down a comment, photo, post or event | In the app: tap **Remove** on it, twice. Reported ones are also on the People page. |
+| Change who runs the club | Firestore → Data → `settings` → `admin` → edit `uids`. |
 
 ## Troubleshooting
 
-- **"That invite code didn't work"**: check that the document is exactly `settings` → `invite`, with a field named `code` (lowercase) of type **string**. Also check that the rules from Step 5 were published.
 - **"This sign-in method isn't turned on yet"**: repeat Step 4.
 - **Google sign-in says the domain isn't authorized**: add `YOUR-GITHUB-USERNAME.github.io` under Authentication → Settings → Authorized domains.
 - **Blank screen**: `firebase-config.js` probably has a typo (a missing quote or comma). Compare it against Firebase's config, character by character.

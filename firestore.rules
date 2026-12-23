@@ -4,8 +4,11 @@ rules_version = '2';
 // Paste this whole file into Firebase console → Firestore Database → Rules → Publish.
 //
 // How privacy works:
-//  • Anyone can create an account, but they see nothing until they join the
-//    club with the invite code (kept in settings/invite, unreadable by users).
+//  • Anyone can create an account, but they see nothing until they're a member.
+//    There are two ways in: a personal invite from the owner, which works once,
+//    or asking to join and being let in by the owner.
+//  • The owner (listed in settings/admin, set by deploy.sh) can remove people.
+//    A removed account can't use an invite or ask again until the owner allows it.
 //  • An idea is either for "everyone" in the club, or only for the people
 //    listed in its visibleTo. Nobody else can read it at all.
 //  • Each person's saved groups are private to them.
@@ -26,8 +29,14 @@ service cloud.firestore {
       return signedIn() &&
         exists(/databases/$(database)/documents/members/$(request.auth.uid));
     }
-    function inviteCode() {
-      return get(/databases/$(database)/documents/settings/invite).data.code;
+    function ownerIds() {
+      return get(/databases/$(database)/documents/settings/admin).data.uids;
+    }
+    function isOwner() {
+      return isMember() && request.auth.uid in ownerIds();
+    }
+    function wasRemoved() {
+      return exists(/databases/$(database)/documents/removed/$(request.auth.uid));
     }
     function validName(n) {
       return n is string && n.size() >= 1 && n.size() <= 40;
@@ -51,24 +60,133 @@ service cloud.firestore {
             && d.thread is string && d.thread.size() <= 40));
     }
 
-    // Club settings (invite code). Only editable in the Firebase console.
+    // Who runs the club. Only deploy.sh or the Firebase console can change it.
     match /settings/{docId} {
-      allow read, write: if false;
+      allow get: if docId == 'admin' && isMember();
+      allow list, write: if false;
+    }
+
+    // People asking to join, id = their account uid. One per account, and only
+    // the owner can clear it, so nobody can send the owner endless notifications.
+    match /requests/{uid} {
+      allow get: if signedIn() && (request.auth.uid == uid || isOwner());
+      allow list, delete: if isOwner();
+      allow create: if signedIn() && request.auth.uid == uid && !isMember() && !wasRemoved()
+        && request.resource.data.keys().hasOnly(['name', 'email', 'verified', 'at'])
+        && validName(request.resource.data.name)
+        && request.resource.data.email == request.auth.token.get('email', '')
+        && request.resource.data.verified == request.auth.token.get('email_verified', false)
+        && request.resource.data.at == request.time;
+      allow update: if false;
+    }
+
+    // Personal invites, id = the code. Each works once, for 30 days. Someone
+    // with a code can look up that one, but only the owner can list them.
+    match /invites/{code} {
+      allow get: if signedIn();
+      allow list, delete: if isOwner();
+      allow create: if isOwner() && code.matches('^[A-Z2-9]{10}$')
+        && request.resource.data.keys().hasOnly(['name', 'by', 'at', 'expires'])
+        && validName(request.resource.data.name)
+        && request.resource.data.by == request.auth.uid
+        && request.resource.data.at == request.time
+        && request.resource.data.expires is timestamp
+        && request.resource.data.expires <= request.time + duration.value(31, 'd');
+      // Used up in the same step as joining.
+      allow update: if signedIn() && !isMember() && !wasRemoved()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['usedBy', 'usedAt'])
+        && !('usedBy' in resource.data)
+        && resource.data.expires > request.time
+        && request.resource.data.usedBy == request.auth.uid
+        && request.resource.data.usedAt == request.time
+        && getAfter(/databases/$(database)/documents/members/$(request.auth.uid)).data.invite == code;
+    }
+
+    // Reports go to the owner only, and hold a copy of what was reported, checked
+    // against the real thing. That way the owner can judge something from a plan
+    // they weren't invited to without seeing the rest of it.
+    // kind: "plan" (an idea or event), "post" (on the wall), "photo", or a comment
+    // on a plan ("plans"), an album ("album") or a wall post ("wall").
+    match /reports/{id} {
+      function data(path) {
+        return get(path).data;
+      }
+      function comment(d, c) {
+        return d.by == c.by && d.text == c.text && !('thumb' in d);
+      }
+      function onPlan(d) {
+        return canSee(data(/databases/$(database)/documents/plans/$(d.post)));
+      }
+      function onWall(d) {
+        return canSee(data(/databases/$(database)/documents/wall/$(d.post)));
+      }
+      function matchesReal(d) {
+        return (d.kind == 'plan' && d.item == d.post && onPlan(d) && !('thumb' in d)
+            && d.by == data(/databases/$(database)/documents/plans/$(d.post)).createdBy
+            && d.text == data(/databases/$(database)/documents/plans/$(d.post)).title)
+          || (d.kind == 'post' && d.item == d.post && onWall(d)
+            && comment(d, data(/databases/$(database)/documents/wall/$(d.post))))
+          || (d.kind == 'plans' && onPlan(d)
+            && comment(d, data(/databases/$(database)/documents/plans/$(d.post)/comments/$(d.item))))
+          || (d.kind == 'album' && onPlan(d)
+            && comment(d, data(/databases/$(database)/documents/plans/$(d.post)/album/$(d.item))))
+          || (d.kind == 'wall' && onWall(d)
+            && comment(d, data(/databases/$(database)/documents/wall/$(d.post)/comments/$(d.item))))
+          || (d.kind == 'photo' && onPlan(d) && !('text' in d)
+            && d.by == data(/databases/$(database)/documents/plans/$(d.post)/photos/$(d.item)).by
+            && d.thumb == data(/databases/$(database)/documents/plans/$(d.post)/photos/$(d.item)).thumb);
+      }
+      allow read, delete: if isOwner();
+      // One per person for each thing.
+      allow create: if isMember() && id == request.auth.uid + '_' + request.resource.data.item
+        && request.resource.data.keys().hasOnly(['kind', 'post', 'item', 'by', 'text', 'thumb', 'from', 'at', 'decision'])
+        && request.resource.data.from == request.auth.uid
+        && request.resource.data.at == request.time
+        && matchesReal(request.resource.data)
+        && (!('decision' in request.resource.data) || (isOwner() && request.resource.data.decision == 'remove'));
+      // "Remove it": functions/ then deletes the thing and this report.
+      allow update: if isOwner()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['decision'])
+        && request.resource.data.decision == 'remove';
+    }
+
+    // Accounts that were removed or turned down.
+    match /removed/{uid} {
+      allow get: if signedIn() && (request.auth.uid == uid || isOwner());
+      allow list, delete: if isOwner();
+      allow create: if isOwner() && !(uid in ownerIds())
+        && request.resource.data.keys().hasOnly(['name', 'at'])
+        && validName(request.resource.data.name)
+        && request.resource.data.at == request.time;
+      allow update: if false;
     }
 
     // One doc per member, id = their account uid.
     match /members/{uid} {
       allow get: if signedIn() && request.auth.uid == uid;   // "am I a member yet?"
       allow read: if isMember();
-      allow create: if signedIn() && request.auth.uid == uid
-        && request.resource.data.keys().hasOnly(['name', 'inviteCode', 'joinedAt'])
-        && validName(request.resource.data.name)
-        && request.resource.data.inviteCode == inviteCode()
-        && request.resource.data.joinedAt == request.time;
+      // Joining with a personal invite that hasn't been used or run out.
+      function goodInvite(code) {
+        let before = get(/databases/$(database)/documents/invites/$(code)).data;
+        let after = getAfter(/databases/$(database)/documents/invites/$(code)).data;
+        return !('usedBy' in before) && before.expires > request.time && after.usedBy == request.auth.uid;
+      }
+      allow create: if validName(request.resource.data.name)
+        && request.resource.data.joinedAt == request.time
+        && (
+          (signedIn() && request.auth.uid == uid && !wasRemoved()
+            && request.resource.data.keys().hasOnly(['name', 'joinedAt', 'invite'])
+            && request.resource.data.invite is string
+            && goodInvite(request.resource.data.invite))
+          // Let in by the owner.
+          || (isOwner() && request.resource.data.keys().hasOnly(['name', 'joinedAt']))
+        );
       allow update: if signedIn() && request.auth.uid == uid
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name'])
         && validName(request.resource.data.name);
-      allow delete: if false;
+      // Removing someone always blocks them too. The owner can't be removed.
+      allow delete: if isOwner() && !(uid in ownerIds())
+        && existsAfter(/databases/$(database)/documents/removed/$(uid));
 
       // Personal saved groups: private to their owner.
       match /groups/{groupId} {

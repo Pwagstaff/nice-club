@@ -1,17 +1,20 @@
-// Runs on Firebase, not on people's phones. Three jobs:
+// Runs on Firebase, not on people's phones. Four jobs:
 //  1. When an idea or event is posted, changed, or cancelled, tell the right people.
 //  2. Once an hour, send "Remind me" reminders and let posters know about ideas
 //     whose time passed.
 //  3. When someone comments, tell whoever it's for and keep the comment count.
+//  4. Tell the owner when someone asks to join, joins or reports something.
+//     Tidy up after someone is removed, and take down what the owner removes.
 // What gets said, and to whom, is worked out in notify.js.
 
 import { initializeApp } from "firebase-admin/app";
-import { getFirestore } from "firebase-admin/firestore";
+import { getFirestore, FieldValue } from "firebase-admin/firestore";
+import { getStorage } from "firebase-admin/storage";
 import { getMessaging } from "firebase-admin/messaging";
 import { setGlobalOptions } from "firebase-functions/v2";
-import { onDocumentWritten } from "firebase-functions/v2/firestore";
+import { onDocumentWritten, onDocumentCreated, onDocumentDeleted } from "firebase-functions/v2/firestore";
 import { onSchedule } from "firebase-functions/v2/scheduler";
-import { planMessages, commentMessages, loadMembers, send, hourly } from "./notify.js";
+import { planMessages, commentMessages, doorMessages, reportMessages, loadMembers, send, hourly } from "./notify.js";
 
 initializeApp();
 const db = getFirestore();
@@ -58,6 +61,46 @@ const onComment = (kind) => onDocumentWritten(TALK[kind].path, async (event) => 
 export const planComment = onComment("plans");
 export const albumComment = onComment("album");
 export const wallComment = onComment("wall");
+
+// People coming and going.
+const tellOwner = async (kind, uid, data) => {
+  await send(db, getMessaging(), doorMessages(kind, uid, data, await loadOwners()));
+};
+const loadOwners = async () => (await db.doc("settings/admin").get()).get("uids") || [];
+export const joinRequested = onDocumentCreated("requests/{uid}", (event) => tellOwner("asked", event.params.uid, event.data.data()));
+export const memberJoined = onDocumentCreated("members/{uid}", (event) => tellOwner("joined", event.params.uid, event.data.data()));
+export const memberRemoved = onDocumentDeleted("members/{uid}", async (event) => {
+  const uid = event.params.uid, member = db.doc(`members/${uid}`);
+  if ((await member.get()).exists) return;   // already let back in
+  await Promise.all(["devices", "reminders"].map((name) => db.recursiveDelete(member.collection(name))));
+  // Take them off guest lists for what's coming up. Things they posted stay.
+  const now = Date.now(), plans = db.collection("plans");
+  for (const list of ["interested", "visibleTo"]) {
+    const found = await plans.where(list, "array-contains", uid).get();
+    await Promise.all(found.docs.filter((d) => d.get("createdBy") !== uid && !(d.get("activeUntil") < now))
+      .map((d) => d.ref.update({ [list]: FieldValue.arrayRemove(uid) })));
+  }
+});
+
+// Reports. The security rules only let the owner decide to remove something.
+const REPORTED = {
+  plan: (r) => `plans/${r.post}`, post: (r) => `wall/${r.post}`, photo: (r) => `plans/${r.post}/photos/${r.item}`,
+  plans: (r) => `plans/${r.post}/comments/${r.item}`, album: (r) => `plans/${r.post}/album/${r.item}`, wall: (r) => `wall/${r.post}/comments/${r.item}`
+};
+export const reported = onDocumentWritten("reports/{id}", async (event) => {
+  const { before, after } = event.data;
+  if (!after.exists) return;
+  const r = after.data();
+  if (r.decision === "remove") {
+    // The files first, so nothing is left behind if this has to run again.
+    if (r.kind === "photo") await getStorage().bucket().file(`photos/${r.post}/${r.item}`).delete({ ignoreNotFound: true });
+    if (r.kind === "plan") await getStorage().bucket().deleteFiles({ prefix: `photos/${r.post}/` });
+    await db.recursiveDelete(db.doc(REPORTED[r.kind](r)));
+    await after.ref.delete();
+  } else if (!before.exists) {
+    await send(db, getMessaging(), reportMessages(r, await loadOwners(), await loadMembers(db)));
+  }
+});
 
 export const everyHour = onSchedule({ schedule: "every hour", timeZone: "America/Los_Angeles" }, async () => {
   await hourly(db, getMessaging(), Date.now());

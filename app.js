@@ -24,6 +24,9 @@ const freshDraft = () => ({ title: "", details: "", location: "", when: "This we
   sure: true, durationMins: 120, repeat: "none", minPeople: 3, audience: "everyone", picked: new Set(), pic: "", own: "", show: {} });
 const S = {
   user: undefined,       // signed-in account (undefined = still checking)
+  door: null,            // not a member: { asked, removed, invited }
+  owners: [],            // who runs the club
+  people: null,          // for the owner: { requests, reports, invites, removed }
   member: null,          // this person's club membership (undefined = still checking)
   members: {},           // uid → { name }
   groups: [],            // my private saved groups
@@ -49,7 +52,7 @@ const S = {
   installPrompt: null,
   installTipHidden: readLocal("nice-install-tip-hidden") === "1"
 };
-let unwatch = [];
+let unwatch = [], stopMembership = null;
 
 const $app = document.getElementById("app");
 const WHEN_OPTIONS = ["This week", "This weekend", "This month", "Sometime"];
@@ -146,6 +149,9 @@ function toast(msg) {
   toastTimer = setTimeout(() => { t.hidden = true; }, 3200);
 }
 
+const INVITE_KEY = "nice-join";   // the code from a personal invite link, until it's used
+const cleanCode = (text) => text.toUpperCase().replace(/[^A-Z0-9]/g, "");
+const USED_INVITE = "That invite has been used, or it's more than 30 days old. You can still ask to join.";
 function friendlyError(e) {
   const code = e?.code || e?.message || "";
   const map = {
@@ -160,6 +166,7 @@ function friendlyError(e) {
     "auth/popup-blocked": "Your browser blocked the Google sign-in window. Try email instead.",
     "auth/operation-not-allowed": "This sign-in method isn't turned on yet (see SETUP.md, step 4).",
     "auth/network-request-failed": "No connection. Check your internet and try again.",
+    "used-invite": USED_INVITE,
     "permission-denied": "That didn't work. The app said you don't have permission.",
     "failed-precondition": "Firebase is still getting this ready. Try again in a few minutes.",
     "photo-limit": "You've added 50 photos in the last day, which is the limit. Try again tomorrow.",
@@ -235,14 +242,32 @@ api.onUser(async (u) => {
   if (uid === prev) return;
   S.user = u;
   stopWatching();
+  stopMembership?.();
   S.member = u ? undefined : null;
+  S.door = null; S.joinError = ""; S.joining = false;
   render();
   if (!u) return;
-  try { S.member = await api.getMembership(u.uid); } catch (e) { S.member = null; }
-  if (S.member) startWatching();
-  render();
-  if (S.member && PREVIEW_GUIDE) openSheet("install");
+  stopMembership = api.watchMembership(uid, onMembership, (e) => { if (!S.member) { S.member = null; S.joinError = friendlyError(e); checkDoor(); } });
 });
+// Also happens later: when the owner lets someone in, or removes them.
+function onMembership(m) {
+  const joined = m && (S.joining || S.door);
+  S.member = m;
+  if (!m) {
+    stopWatching();
+    if (sheet.open) sheet.close();
+    if (viewer.open) viewer.close();
+    writeLocal(PUSH_KEY, "");
+    render();
+    return checkDoor();
+  }
+  S.door = null; S.joining = false;
+  writeLocal(INVITE_KEY, "");
+  startWatching();
+  render();
+  if (joined) toast(`Welcome to the club, ${m.name}!`);
+  if (PREVIEW_GUIDE || (joined && IOS && !isInstalled())) openSheet("install");
+}
 
 function startWatching() {
   stopWatching();
@@ -253,6 +278,7 @@ function startWatching() {
     (e) => toast(friendlyError(e))));
   if (NOTIFY_ON) unwatch.push(api.watchReminders(uid, (r) => { S.reminders = r; render(); }));
   if (S.tab === "wall") watchWall();
+  watchPeople(uid);
   refreshPush();
   openLinked();
   // Once per device: tidy up things I posted before past events were split off.
@@ -269,6 +295,7 @@ function stopWatching() {
   S.past = null;
   S.covers.clear();
   S.plans = []; S.plansLoaded = false; S.members = {}; S.groups = [];
+  S.owners = []; S.people = null;
 }
 
 // ── Notifications ───────────────────────────────────────────
@@ -311,13 +338,17 @@ function pushTip() {
 }
 
 // Opening a notification lands on its idea or event ("abc"), the comments on
-// one ("comments:abc"), its album ("album:abc"), or a wall post ("wall:abc").
+// one ("comments:abc"), its album ("album:abc"), a wall post ("wall:abc"),
+// or for the owner, the page of people ("people:abc").
 let linked = new URLSearchParams(location.search).get("open");
-if (linked) history.replaceState(null, "", location.pathname);
+const invitedWith = cleanCode(new URLSearchParams(location.search).get("join") || "");
+if (invitedWith) writeLocal(INVITE_KEY, invitedWith);
+if (linked || invitedWith) history.replaceState(null, "", location.pathname);
 async function openLinked() {
   if (!linked || !S.member) return;
-  const [, view, id] = /^(?:(comments|album|wall):)?(.*)$/.exec(linked);
+  const [, view, id] = /^(?:(comments|album|wall|people):)?(.*)$/.exec(linked);
   linked = null;
+  if (view === "people") { closeAlbum(); render(); return openSheet("people"); }
   if (view === "wall") return openWallPost(id);
   let p;
   try { p = await api.getPlan(id); } catch (e) { return toast(friendlyError(e)); }
@@ -417,6 +448,7 @@ function renderSignIn() {
           <p>Post an idea. See who's in. Make it happen.</p>
         </div>
         ${DEMO ? `<div class="demo-banner"><span>Demo mode: any email and password will work.</span></div>` : ""}
+        ${readLocal(INVITE_KEY) ? `<div class="demo-banner"><span><b>You're invited!</b> Make an account to join, or sign in if you have one.</span></div>` : ""}
         <button class="btn secondary" data-action="google" ${S.busy ? "disabled" : ""}>Continue with Google</button>
         <div class="or">or use email</div>
         <form id="auth-form" novalidate>
@@ -439,29 +471,48 @@ function renderSignIn() {
     </main>`;
 }
 
+// Signed in, but not a member: use a personal invite, or ask to be let in.
+// Once the owner says yes, watchMembership opens the app by itself.
 function renderJoin() {
-  const params = new URLSearchParams(location.search);
-  const invite = params.get("invite") || readLocal("nice-invite") || "";
+  const d = S.door;
+  if (!d) {
+    $app.innerHTML = `<div class="splash"><img src="icons/icon-192.png" alt="Loading" width="72" height="72"></div>`;
+    return;
+  }
+  const [title, words] = d.removed ? ["You're not in the club", "This account can't join right now. If that seems wrong, talk to whoever runs the club."]
+    : d.asked ? ["You're on the list", "The person who runs the club has your request. This page opens by itself when they let you in, or you can come back later."]
+    : d.invited ? ["You're invited", "One last step: tell us your name."]
+    : ["Want to join?", "The person who runs the club lets new people in. They'll see your name and email."];
   $app.innerHTML = `
     <main class="center-screen">
       <div class="panel">
         <div class="hero">
           <img src="icons/icon-192.png" alt="">
-          <h1>Welcome in</h1>
-          <p>One last step: tell us your name and enter the club's invite code.</p>
+          <h1>${title}</h1>
+          <p>${words}</p>
         </div>
-        <form id="join-form" novalidate>
+        ${d.removed || d.asked ? "" : `<form id="join-form" novalidate>
           <label class="field"><span>What should friends call you?</span>
-            <input class="input" name="name" maxlength="40" autocomplete="nickname" value="${esc(S.user.name)}" required></label>
-          <label class="field"><span>Invite code</span>
-            <input class="input" name="invite" autocapitalize="off" autocomplete="off" value="${esc(invite)}" required></label>
-          ${DEMO ? `<p class="hint" style="margin-top:-6px">Demo invite code: <b>${esc(api.demoInvite)}</b></p>` : ""}
+            <input class="input" name="name" maxlength="40" autocomplete="nickname" value="${esc(d.name ?? S.user.name)}" required></label>
+          ${d.invited ? "" : `<label class="field"><span>Invite code <small>(if someone sent you one)</small></span>
+            <input class="input" name="code" maxlength="14" autocapitalize="characters" autocomplete="off" spellcheck="false" value="${esc(d.code || "")}"></label>`}
+          ${DEMO && !d.invited ? `<p class="hint">Demo mode: skip the code and you'll be let in after a moment.</p>` : ""}
           ${S.joinError ? `<p class="error">${esc(S.joinError)}</p>` : ""}
-          <button class="btn" type="submit" ${S.busy ? "disabled" : ""}>Join the club</button>
-        </form>
+          <button class="btn" type="submit" ${S.busy ? "disabled" : ""}>${d.invited ? "Join the club" : "Ask to join"}</button>
+        </form>`}
         <p class="switch">Signed in as ${esc(S.user.email)} · <button data-action="signout">Sign out</button></p>
       </div>
     </main>`;
+}
+async function checkDoor() {
+  const uid = S.user.uid, code = readLocal(INVITE_KEY) || "";
+  let door;
+  try { door = await api.checkDoor(uid, code); }
+  catch (e) { door = { asked: false, removed: false, invited: false }; S.joinError = friendlyError(e); }
+  if (S.user?.uid !== uid || S.member) return;
+  if (code && !door.invited && !door.asked && !door.removed && !S.joinError) S.joinError = USED_INVITE;
+  S.door = door;
+  render();
 }
 
 const TABS = [["ideas", "bulb", "Ideas"], ["events", "cal", "Events"], ["wall", "wall", "Wall"], ["albums", "cam", "Albums"]];
@@ -473,12 +524,12 @@ function renderMain() {
   $app.innerHTML = `
     <header class="hd"><span class="mk">${appIcon(look)}</span><b>This Is Nice</b>
       <button class="look" data-action="looks" aria-label="Choose your look">${ICO.palette}</button>
-      <button class="me-btn" data-action="profile" aria-label="Your name, groups and notifications">${face(S.user.uid)}</button>
+      <button class="me-btn" data-action="profile" aria-label="Your name, groups and notifications">${face(S.user.uid)}${toDo() ? `<i class="badge" aria-label="${toDo()} waiting for you">${toDo()}</i>` : ""}</button>
       <button class="post" data-action="new-post">${ICO.plus}Post</button></header>
     <main class="scr">
       ${DEMO ? `<div class="demo-banner"><span>Demo mode: data stays on this device.</span>
         <button data-action="reset-demo">Reset</button></div>` : ""}
-      ${installTip() || pushTip()}
+      ${doorTip() || installTip() || pushTip()}
       ${pages[S.tab]()}
     </main>
     <nav class="nv">${TABS.map(([id, icon, label]) => `<button data-action="tab" data-tab="${id}" ${S.tab === id ? 'aria-current="page"' : ""}>
@@ -869,8 +920,9 @@ async function showSlide() {
   const x = photos[i], del = viewer.querySelector("#view-delete");
   viewer.querySelector("#view-by").textContent = x.by === S.user.uid ? "Added by you" : `Added by ${nameOf(x.by)}`;
   viewer.querySelector("#view-n").textContent = `${i + 1} of ${photos.length}`;
-  del.hidden = x.by !== S.user.uid && findPlan(planId)?.createdBy !== S.user.uid;
-  del.textContent = "Delete"; delete del.dataset.sure;
+  const canDelete = x.by === S.user.uid || findPlan(planId)?.createdBy === S.user.uid;
+  del.dataset.view = canDelete ? "delete" : "report";
+  del.textContent = canDelete ? "Delete" : reportWord(); delete del.dataset.sure;
   // Swap the small preview for the full photo, for this one and its neighbors.
   for (const k of [i, i + 1, i - 1]) {
     const photo = photos[k], img = viewer.querySelectorAll(".slides img")[k];
@@ -889,6 +941,12 @@ viewer.addEventListener("click", async (e) => {
     return s.scrollBy({ left: Number(el.dataset.by) * s.clientWidth, behavior: "smooth" });
   }
   if (!el.dataset.sure) { el.dataset.sure = "1"; el.textContent = "Tap again"; return; }
+  if (el.dataset.view === "report") {
+    const x = viewing.photos[viewing.i];
+    delete el.dataset.sure; el.textContent = reportWord();
+    await report({ kind: "photo", post: viewing.planId, item: x.id, by: x.by, thumb: x.thumb });
+    return viewer.close();
+  }
   el.disabled = true;
   try { await api.deletePhoto(viewing.planId, viewing.photos[viewing.i].id); viewer.close(); toast("Photo deleted"); }
   catch (ex) { viewer.close(); toast(friendlyError(ex)); }
@@ -1173,6 +1231,154 @@ function renderLooksSheet() {
     </div>`;
 }
 
+// ── Running the club: joining, inviting, removing, reports ───
+const isOwner = () => S.owners.includes(S.user?.uid);
+async function watchPeople(uid) {
+  let owners;
+  try { owners = await api.getOwners(); } catch (e) { return; }
+  if (S.user?.uid !== uid || !S.member) return;
+  S.owners = owners;
+  if (!isOwner()) return;
+  unwatch.push(api.watchPeople((people) => { S.people = people; render(); drawPeople(); }, (e) => toast(friendlyError(e))));
+}
+// The same thing can be reported by several people. Show it once.
+function reportsByThing() {
+  const things = new Map();
+  (S.people?.reports || []).forEach((r) => {
+    const key = `${r.kind}:${r.item}`;
+    if (!things.has(key)) things.set(key, { ...r, ids: [], from: [] });
+    things.get(key).ids.push(r.id);
+    things.get(key).from.push(r.from);
+  });
+  return [...things.values()];
+}
+const toDo = () => (S.people?.requests.length || 0) + reportsByThing().length;
+function doorTip() {
+  if (!toDo()) return "";
+  const { requests } = S.people, reports = reportsByThing().length;
+  const words = dots(requests.length && (requests.length === 1 ? `<b>${esc(requests[0].name)}</b> wants to join` : `<b>${requests.length} people</b> want to join`),
+    reports && `<b>${reports} ${reports === 1 ? "report" : "reports"}</b> to look at`);
+  return `<div class="install-tip">${ICO.all}<p>${words}. <button class="link-btn strong" data-action="people">Take a look</button></p></div>`;
+}
+
+// For most people this tells the owner. The owner can take things down right away.
+const reportWord = (sure) => (isOwner() ? (sure ? "Tap again to remove" : "Remove") : (sure ? "Tap again to report" : "Report"));
+async function report(what) {
+  try {
+    await api.report(S.user.uid, what, isOwner());
+    toast(isOwner() ? "Removed. It takes a few seconds to disappear." : "Reported. Only whoever runs the club can see that.");
+    return true;
+  } catch (e) {
+    toast(String(e?.code).includes("permission-denied") ? "You already reported this, or it's gone now." : friendlyError(e));
+    return false;
+  }
+}
+
+// Personal invites: a link that works once, sent from your own phone's
+// messages. Phone numbers aren't saved anywhere.
+const showCode = (code) => `${code.slice(0, 5)}-${code.slice(5)}`;
+function newCode() {
+  const letters = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";   // no 0, 1, I or O, which look alike
+  return [...crypto.getRandomValues(new Uint8Array(10))].map((n) => letters[n % 32]).join("");
+}
+const inviteText = ({ id, name }) => `Hey ${name}! Join our group app, This Is Nice: ${location.origin}${location.pathname}?join=${id} The link is just for you and works once.`;
+function openMessages(phone, invite) {
+  const a = document.createElement("a");
+  a.href = `sms:${phone.replace(/[^\d+]/g, "")}${IOS ? "&" : "?"}body=${encodeURIComponent(inviteText(invite))}`;
+  a.click();
+}
+let inviteDraft = { name: "", phone: "" };
+let removing = null;   // "person or report" waiting for a second tap
+async function copyInvite(invite) {
+  try { await navigator.clipboard.writeText(inviteText(invite)); toast("Copied. Paste it to them anywhere."); }
+  catch (e) { toast(`Couldn't copy. Their code is ${showCode(invite.id)}.`); }
+}
+async function sendInvite(copy) {
+  const name = inviteDraft.name.trim(), phone = inviteDraft.phone;
+  if (!name) return sheetError("Who's it for? Add a name first.");
+  const invite = { id: newCode(), name };
+  const buttons = sheet.querySelectorAll("#invite button");
+  buttons.forEach((b) => { b.disabled = true; });
+  try {
+    // Saved before the text goes out, so the link works by the time they tap it.
+    await api.createInvite(S.user.uid, invite.id, name);
+    inviteDraft = { name: "", phone: "" };
+    if (sheetKind === "people" && sheet.open) rerenderSheet();
+    if (copy) await copyInvite(invite); else openMessages(phone, invite);
+  } catch (e) { sheetError(friendlyError(e)); buttons.forEach((b) => { b.disabled = false; }); }
+}
+
+function renderPeopleSheet() {
+  if (!isOwner()) { sheet.innerHTML = ""; return sheet.close(); }
+  removing = null;
+  sheet.innerHTML = `
+    <div class="sheet">
+      ${sheetHead("People")}
+      <div id="people-todo" class="stack"></div>
+      <div id="invite" class="stack"><h4>Invite someone</h4>
+        <label class="field"><span>Their name</span><input class="input" name="name" maxlength="40" autocomplete="off" value="${esc(inviteDraft.name)}"></label>
+        <label class="field"><span>Phone number <small>(or pick them in Messages)</small></span><input class="input" name="phone" type="tel" maxlength="24" autocomplete="off" value="${esc(inviteDraft.phone)}"></label>
+        <p class="error" id="sheet-error" hidden></p>
+        <button type="button" class="btn" data-sheet="send-invite">Text the invite</button>
+        <button type="button" class="link-btn more" data-sheet="copy-invite">Copy it instead</button>
+        <p class="hint">The link gets one person in without asking you, and works for 30 days. The text comes from your own phone, and the number isn't saved.</p></div>
+      <div id="people-lists" class="stack"></div>
+    </div>`;
+  drawPeople();
+}
+const THINGS = { plan: "Idea or event", post: "Wall post", photo: "Photo", plans: "Comment", album: "Album comment", wall: "Wall reply" };
+// Leaves the invite form alone, so nobody loses what they're typing.
+function drawPeople() {
+  const todo = sheetKind === "people" && sheet.querySelector("#people-todo");
+  if (!todo || !S.people) return;
+  const { requests, invites, removed } = S.people;
+  const button = (act, id, label, more = "") => `<button type="button" class="small-btn ${more}" data-sheet="${act}" data-val="${esc(id)}">${label}</button>`;
+  const link = (act, id, label) => `<button type="button" class="link-btn" data-sheet="${act}" data-val="${esc(id)}">${label}</button>`;
+  // Two taps for anything that takes something away.
+  const twice = (act, id, label, sure) => `<button type="button" class="link-btn ${removing === act + id ? "danger" : ""}" data-sheet="${act}" data-val="${esc(id)}">${removing === act + id ? sure : label}</button>`;
+  const canRemove = (uid) => S.members[uid] && !S.owners.includes(uid);
+  todo.innerHTML = (requests.length ? `<h4>Wants to join</h4>${requests.map((r) => `
+      <div class="ask"><b>${esc(r.name)}</b><small>${esc(r.email || "No email")}${r.verified ? "" : " (email not confirmed)"} · ${timeAgo(r.at)}</small>
+        <div class="ask-btns">${button("let-in", r.id, "Let in", "primary")}${button("turn-down", r.id, "Say no")}</div></div>`).join("")}` : "")
+    + (reportsByThing().length ? `<h4>Reported</h4>${reportsByThing().map((r) => `
+      <div class="ask"><b>${THINGS[r.kind] || "Post"} by ${esc(nameOf(r.by))}</b><small>Reported by ${esc(listText(r.from.map(nameOf)))} · ${timeAgo(r.at)}</small>
+        ${r.thumb ? `<img src="${esc(r.thumb)}" alt="The reported photo">` : `<p class="words">${esc(r.text)}</p>`}
+        <div class="ask-btns">${button("keep-it", r.ids[0], "Keep it")}${button("remove-it", r.ids[0], removing === `remove-it${r.ids[0]}` ? "Tap again to remove" : "Remove it", removing === `remove-it${r.ids[0]}` ? "primary" : "")}</div>
+        <div class="ask-btns">${link("see-it", r.ids[0], "See where it is")}${canRemove(r.by) ? twice("remove-person", r.by, `Remove ${esc(nameOf(r.by))} from the club`, "Tap again to remove them") : ""}</div></div>`).join("")}` : "");
+  const row = (name, small, buttons) => `<div class="group-row"><div><b>${esc(name)}</b>${small ? `<small>${small}</small>` : ""}</div><div class="date-btns">${buttons}</div></div>`;
+  sheet.querySelector("#people-lists").innerHTML =
+    (invites.length ? `<div><h4>Invites not used yet</h4>${invites.map((i) => row(i.name, i.expires < Date.now() ? "Ran out" : `Code ${showCode(i.id)} · ${timeAgo(i.at)}`,
+      `${i.expires < Date.now() ? "" : link("resend-invite", i.id, "Text") + link("copy-again", i.id, "Copy")}${link("cancel-invite", i.id, "Cancel")}`)).join("")}</div>` : "")
+    + `<div><h4>In the club</h4>${row(S.members[S.user.uid]?.name || "You", "You run the club", "")}${otherMembers().map((m) =>
+      row(m.name, "", canRemove(m.uid) ? twice("remove-person", m.uid, "Remove", "Tap again to remove") : "")).join("")}</div>`
+    + (removed.length ? `<div><h4>Can't come back without you</h4>${removed.map((r) => row(r.name, timeAgo(r.at), link("let-back", r.id, "Let back in"))).join("")}</div>` : "");
+}
+async function ownerTap(act, id, el) {
+  if (["remove-person", "remove-it"].includes(act) && removing !== act + id) { removing = act + id; return drawPeople(); }
+  removing = null;
+  const { requests, removed } = S.people;
+  const thing = reportsByThing().find((r) => r.ids.includes(id));
+  if (act === "see-it") {
+    if (!thing) return;
+    const p = ["post", "wall"].includes(thing.kind) ? null : await api.getPlan(thing.post).catch(() => null);
+    if (!["post", "wall"].includes(thing.kind) && !p) return toast("That's on a plan you weren't invited to, or it's gone. You can still remove it here.");
+    sheet.close();
+    linked = `${{ post: "wall:", wall: "wall:", photo: "album:", album: "album:", plans: "comments:", plan: "" }[thing.kind]}${thing.post}`;
+    return openLinked();
+  }
+  el.disabled = true;
+  try {
+    if (act === "let-in") { const r = requests.find((x) => x.id === id); await api.letIn(id, r.name); toast(`${r.name} is in`); }
+    if (act === "turn-down") { await api.keepOut(id, requests.find((x) => x.id === id).name); toast("Turned down"); }
+    if (act === "let-back") { const r = removed.find((x) => x.id === id); await api.letIn(id, r.name); toast(`${r.name} is back in`); }
+    if (act === "remove-person") { const { name } = S.members[id]; await api.keepOut(id, name); toast(`${name} is out of the club`); }
+    if (act === "cancel-invite") await api.cancelInvite(id);
+    if (act === "keep-it") await api.dismissReports(thing.ids);
+    if (act === "remove-it") { await api.removeReported(thing.ids); toast("Removed. It takes a few seconds to disappear."); }
+  } catch (e) { toast(friendlyError(e)); }
+  drawPeople();
+}
+
 function renderProfileSheet() {
   const me = S.members[S.user.uid] || S.member;
   sheet.innerHTML = `
@@ -1181,6 +1387,8 @@ function renderProfileSheet() {
       <label class="field"><span>Your name in the club</span>
         <input class="input" name="name" maxlength="40" value="${esc(me.name)}" required></label>
       <button class="btn" type="submit">Save name</button>
+      ${isOwner() ? `<div class="group-row"><div><b>People</b><small>${toDo() ? `${toDo()} waiting for you` : "Invite, approve or remove people"}</small></div>
+          <button type="button" class="small-btn ${toDo() ? "primary" : ""}" data-sheet="people">Open</button></div>` : ""}
       ${NOTIFY_ON ? `<div class="group-row"><div><b>Notifications on this phone</b>
           <small>Invites, changes to plans you're in, comments and replies to you, and reminders you ask for</small></div>
           <button type="button" class="small-btn ${pushOn() ? "" : "primary"}" data-sheet="push">${pushOn() ? "Turn off" : "Turn on"}</button></div>` : ""}
@@ -1252,7 +1460,8 @@ function renderTalkSheet() {
   const wall = S.talk.kind === "wall";
   sheet.innerHTML = `
     <div class="sheet talk-sheet">
-      ${wall ? `${closeButton}<div class="cr top">${face(post.by)}<span><b>${esc(nameOf(post.by))}</b><small>${timeAgo(post.at)} ${audienceTag(post)}</small></span></div><p class="wt">${esc(post.text)}</p>`
+      ${wall ? `${closeButton}<div class="cr top">${face(post.by)}<span><b>${esc(nameOf(post.by))}</b><small>${timeAgo(post.at)} ${audienceTag(post)}</small></span></div><p class="wt">${esc(post.text)}</p>
+        ${post.by === S.user.uid ? "" : `<div class="comment-btns"><button type="button" class="link-btn" data-sheet="report-post">${reportWord()}</button></div>`}`
         : `${sheetHead("Comments")}<p class="hint">on the ${esc(post.title)} photos</p>`}
       <div class="cm"><div id="talk-list"></div></div>
       <p class="hint">Anyone who can see this ${wall ? "post" : "album"} can see your ${wall ? "reply" : "comment"}.</p>
@@ -1305,7 +1514,8 @@ function drawMore() {
     mine && p.status === "idea" && !over && !canPlan(p) && button("plan-it", "Pick a time now"),
     mine && p.status === "scheduled" && !over && button("edit-event", "Edit"),
     mine && (series && p.status === "scheduled" && !over ? `<button class="link-btn" data-action="dates" data-id="${esc(p.id)}">Cancel…</button>`
-      : deleteButton(p, p.status === "idea" ? "Delete idea" : over ? "Delete event" : "Cancel event"))
+      : deleteButton(p, p.status === "idea" ? "Delete idea" : over ? "Delete event" : "Cancel event")),
+    !mine && `<button class="link-btn ${S.confirmReport === p.id ? "danger" : ""}" data-action="report-plan" data-id="${esc(p.id)}">${reportWord(S.confirmReport === p.id)}</button>`
   ].filter(Boolean).join("");
   top.innerHTML = `<div class="hero-pic">${h.pic(p)}</div><h3>${esc(p.title)}</h3>${p.details ? `<p class="words">${esc(p.details)}</p>` : ""}
     <ul>${p.status === "polling" ? "" : fact("cal", p.status === "idea" ? esc(whenText(p)) : `${fmtDay(at)} · ${fmtTime(at)} to ${fmtTime(at + endOf(p) - p.startAt)}`)}
@@ -1357,7 +1567,8 @@ function commentRow(c, answered) {
   return `<div class="cr">${face(c.by)}<div><b>${esc(nameOf(c.by))} <small>${to}${timeAgo(c.at)}</small></b>
     <p class="words">${esc(c.text)}</p>
     <div class="comment-btns"><button type="button" class="link-btn" data-sheet="reply" data-val="${esc(c.id)}">Reply</button>
-      ${canDelete ? `<button type="button" class="link-btn ${sure ? "danger" : ""}" data-sheet="delete-comment" data-val="${esc(c.id)}">${sure ? "Tap again to delete" : "Delete"}</button>` : ""}</div></div></div>`;
+      ${canDelete ? `<button type="button" class="link-btn ${sure ? "danger" : ""}" data-sheet="delete-comment" data-val="${esc(c.id)}">${sure ? "Tap again to delete" : "Delete"}</button>`
+        : `<button type="button" class="link-btn ${S.talk.confirm === `report:${c.id}` ? "danger" : ""}" data-sheet="report-comment" data-val="${esc(c.id)}">${reportWord(S.talk.confirm === `report:${c.id}`)}</button>`}</div></div></div>`;
 }
 async function sendComment(form) {
   const talk = S.talk, box = form.text;
@@ -1461,7 +1672,7 @@ function renderInstallSheet() {
 
 const SHEETS = {
   post: renderPostSheet, event: renderEventSheet, plan: renderPlanSheet, revive: renderReviveSheet, dates: renderDatesSheet, day: renderDaySheet,
-  more: renderMoreSheet, talk: renderTalkSheet, wall: renderWallSheet, looks: renderLooksSheet, profile: renderProfileSheet, install: renderInstallSheet
+  more: renderMoreSheet, talk: renderTalkSheet, wall: renderWallSheet, looks: renderLooksSheet, profile: renderProfileSheet, people: renderPeopleSheet, install: renderInstallSheet
 };
 function openSheet(kind) {
   if (!["more", "talk"].includes(kind)) stopTalk();
@@ -1569,6 +1780,27 @@ sheet.addEventListener("click", async (e) => {
       catch (ex) { toast(friendlyError(ex)); }
       break;
     }
+    case "people": openSheet("people"); break;
+    case "send-invite": await sendInvite(false); break;
+    case "copy-invite": await sendInvite(true); break;
+    case "resend-invite": openMessages("", S.people.invites.find((x) => x.id === val)); break;
+    case "copy-again": await copyInvite(S.people.invites.find((x) => x.id === val)); break;
+    case "report-comment": {
+      const c = S.talk.comments.find((x) => x.id === val), { kind, id } = S.talk;
+      if (S.talk.confirm !== `report:${val}`) { S.talk.confirm = `report:${val}`; drawComments(); break; }
+      S.talk.confirm = null; drawComments();
+      await report({ kind, post: id, item: c.id, by: c.by, text: c.text });
+      break;
+    }
+    case "report-post": {
+      if (!el.dataset.sure) { el.dataset.sure = "1"; el.textContent = reportWord(true); break; }
+      const w = talkPost();
+      if (await report({ kind: "post", post: w.id, item: w.id, by: w.by, text: w.text }) && isOwner()) sheet.close();
+      else { delete el.dataset.sure; el.textContent = reportWord(); }
+      break;
+    }
+    case "let-in": case "turn-down": case "remove-person": case "let-back": case "cancel-invite": case "remove-it": case "keep-it": case "see-it":
+      await ownerTap(el.dataset.sheet, val, el); break;
     case "push":
       el.disabled = true;
       if (pushOn()) { await turnOffPush(); toast("Notifications are off on this phone"); render(); }
@@ -1580,6 +1812,7 @@ sheet.addEventListener("click", async (e) => {
 
 sheet.addEventListener("input", (e) => {
   const t = e.target;
+  if (sheetKind === "people") inviteDraft[t.name] = t.value;
   if (sheetKind === "wall") wallDraft = t.value;
   if (t.form?.id === "talk-form") { t.style.height = "auto"; t.style.height = `${Math.min(t.scrollHeight + 3, 140)}px`; }
   if (sheetKind === "post") {
@@ -1780,6 +2013,13 @@ async function onAction(e) {
     case "talk-album": openTalk("album", id, { post: p }); break;
     case "talk-wall": openTalk("wall", el.dataset.post); break;
     case "more-wall": watchWall(S.wall.max + WALL_PAGE); break;
+    case "report-plan":
+      if (S.confirmReport !== id) { S.confirmReport = id; drawMore(); break; }
+      S.confirmReport = null;
+      if (await report({ kind: "plan", post: id, item: id, by: p.createdBy, text: p.title }) && isOwner()) sheet.close();
+      else drawMore();
+      break;
+    case "people": openSheet("people"); break;
     case "delete-wall-post": {
       const post = el.dataset.post;
       if (S.confirmDelete !== post) { S.confirmDelete = post; render(); break; }
@@ -1892,7 +2132,6 @@ async function onAction(e) {
 $app.addEventListener("submit", async (e) => {
   e.preventDefault();
   const f = e.target;
-  let justJoined = false;
   if (f.id === "auth-form") {
     const email = f.email.value.trim(), password = f.password.value;
     const name = f.name ? f.name.value.trim() : "";
@@ -1906,23 +2145,22 @@ $app.addEventListener("submit", async (e) => {
     S.busy = false; render();
   }
   if (f.id === "join-form") {
-    const name = f.name.value.trim(), code = f.invite.value.trim();
-    if (!name || !code) { S.joinError = "Enter your name and the invite code."; return render(); }
+    const uid = S.user.uid, name = f.name.value.trim(), typed = f.code ? cleanCode(f.code.value) : "";
+    S.door.name = f.name.value;
+    if (f.code) S.door.code = f.code.value;
+    if (!name) { S.joinError = "Tell us your name."; return render(); }
     S.busy = true; S.joinError = ""; render();
     try {
-      await api.joinClub(S.user.uid, name, code);
-      writeLocal("nice-invite", code);
-      S.member = await api.getMembership(S.user.uid);
-      startWatching();
-      justJoined = true;
-      toast(`Welcome to the club, ${name}!`);
-    } catch (ex) {
-      S.joinError = String(ex?.code || "").includes("permission-denied")
-        ? "That invite code didn't work. Double-check it with whoever invited you."
-        : friendlyError(ex);
-    }
+      let code = S.door.invited ? readLocal(INVITE_KEY) : "";
+      if (typed) {
+        if (!(await api.checkDoor(uid, typed)).invited) throw Object.assign(new Error("used-invite"), { code: "used-invite" });
+        code = typed;
+      }
+      S.joining = true;
+      if (code) await api.joinWithInvite(uid, name, code);
+      else { await api.askToJoin(uid, name); S.door.asked = true; }
+    } catch (ex) { S.joining = false; S.joinError = friendlyError(ex); }
     S.busy = false; render();
-    if (justJoined && IOS && !isInstalled()) openSheet("install");
   }
 });
 

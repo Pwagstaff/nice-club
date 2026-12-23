@@ -102,6 +102,27 @@ export function commentMessages(kind, id, post, comment, answered, members) {
   return out;
 }
 
+// Someone asked to join, or joined with an invite. (People the owner lets in
+// have no invite, and the owner already knows about them.)
+export function doorMessages(kind, uid, person, owners) {
+  const to = owners.filter((u) => u !== uid);
+  if (!to.length || (kind === "joined" && !person.invite)) return [];
+  const [title, body] = kind === "asked"
+    ? [`${person.name} wants to join`, "Tap to let them in or say no."]
+    : [`${person.name} joined the club`, "They used the invite you sent."];
+  return [{ to, title, body, planId: uid, view: "people" }];
+}
+
+// Someone reported something. The owner sees it on the People page.
+export function reportMessages(report, owners, members) {
+  const to = owners.filter((u) => u !== report.from);
+  if (!to.length) return [];
+  const thing = { photo: "a photo", plan: "an idea or event", post: "a Wall post" }[report.kind] || "a comment";
+  const words = report.text ? `: ${report.text.length > 140 ? `${report.text.slice(0, 139)}…` : report.text}` : "";
+  return [{ to, title: `${members.get(report.from) || "Someone"} reported ${thing}`,
+    body: `From ${members.get(report.by) || "someone"}${words}`, planId: report.item, view: "people" }];
+}
+
 export async function loadMembers(db) {
   const snap = await db.collection("members").select("name").get();
   return new Map(snap.docs.map((d) => [d.id, d.get("name")]));

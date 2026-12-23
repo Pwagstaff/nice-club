@@ -13,7 +13,7 @@ const {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   doc, getDoc, setDoc, updateDoc, deleteDoc, addDoc, collection, query, where,
   onSnapshot, serverTimestamp, arrayUnion, arrayRemove, getDocs, getCountFromServer, orderBy, limit, startAfter,
-  runTransaction
+  runTransaction, writeBatch, getDocFromServer
 } = await import(`https://www.gstatic.com/firebasejs/${V}/firebase-firestore.js`);
 
 // Every plan has activeUntil, so past events and old ideas don't have to be
@@ -24,6 +24,7 @@ const OPEN = 9000000000000000;
 const isSeries = (repeat) => !!repeat && repeat !== "none";
 const endsAt = (startAt, durationMins, repeat) => (isSeries(repeat) ? OPEN : startAt + durationMins * 60000);
 const PAST_PAGE = 20;
+const INVITE_DAYS = 30;
 const DAILY_PHOTOS = 50;   // also enforced in firestore.rules
 
 export function createBackend(config, pushKey) {
@@ -98,12 +99,86 @@ export function createBackend(config, pushKey) {
     },
 
     // ── Club membership ──
-    async getMembership(uid) {
-      const snap = await getDoc(doc(db, "members", uid));
-      return snap.exists() ? { uid, ...snap.data() } : null;
+    // Says so whenever this account becomes a member or stops being one.
+    watchMembership(uid, cb, onError) {
+      let was;
+      return onSnapshot(doc(db, "members", uid), { includeMetadataChanges: true }, (s) => {
+        // Wait for Firebase to confirm: not a join that's still on its way, or
+        // "no such member" from a phone that's offline.
+        if (s.metadata.hasPendingWrites || (!s.exists() && s.metadata.fromCache)) return;
+        if (was === s.exists()) return;
+        was = s.exists();
+        cb(was ? { uid, ...s.data() } : null);
+      }, onError);
     },
-    async joinClub(uid, name, inviteCode) {
-      await setDoc(doc(db, "members", uid), { name, inviteCode, joinedAt: serverTimestamp() });
+    // For someone who isn't a member: did they ask, were they removed, and is their invite good?
+    async checkDoor(uid, code) {
+      const [asked, removed, invite] = await Promise.all([
+        getDocFromServer(doc(db, "requests", uid)), getDocFromServer(doc(db, "removed", uid)),
+        code ? getDocFromServer(doc(db, "invites", code)) : null
+      ]);
+      const inv = invite?.exists() ? invite.data() : null;
+      return { asked: asked.exists(), removed: removed.exists(),
+        invited: !!inv && !inv.usedBy && inv.expires.toMillis() > Date.now() };
+    },
+    async joinWithInvite(uid, name, code) {
+      const batch = writeBatch(db);
+      batch.set(doc(db, "members", uid), { name, invite: code, joinedAt: serverTimestamp() });
+      batch.update(doc(db, "invites", code), { usedBy: uid, usedAt: serverTimestamp() });
+      await batch.commit();
+    },
+    async askToJoin(uid, name) {
+      const { claims } = await auth.currentUser.getIdTokenResult();
+      await setDoc(doc(db, "requests", uid), { name, email: claims.email || "", verified: claims.email_verified || false, at: serverTimestamp() });
+    },
+
+    // what: { kind, post, item, by, text or thumb }. remove: the owner taking it down right away.
+    async report(uid, what, remove) {
+      await setDoc(doc(db, "reports", `${uid}_${what.item}`), { ...what, from: uid, at: serverTimestamp(), ...(remove ? { decision: "remove" } : {}) });
+    },
+
+    // ── Running the club (only the owner is allowed to) ──
+    async getOwners() {
+      const s = await getDoc(doc(db, "settings", "admin"));
+      return s.exists() ? s.data().uids : [];
+    },
+    // Calls back with requests, reports, open invites and removed people, newest first.
+    watchPeople(cb, onError) {
+      const lists = { requests: [], reports: [], invites: [], removed: [] };
+      const stops = Object.keys(lists).map((name) => onSnapshot(query(collection(db, name), orderBy("at", "desc")), (s) => {
+        lists[name] = s.docs.map(wordsFrom);
+        cb({ ...lists, reports: lists.reports.filter((r) => !r.decision), invites: lists.invites.filter((i) => !i.usedBy).map((i) => ({ ...i, expires: toMillis(i.expires) })) });
+      }, onError));
+      return () => stops.forEach((stop) => stop());
+    },
+    async createInvite(uid, code, name) {
+      await setDoc(doc(db, "invites", code), { name, by: uid, at: serverTimestamp(), expires: new Date(Date.now() + INVITE_DAYS * 86400000) });
+    },
+    async cancelInvite(code) {
+      await deleteDoc(doc(db, "invites", code));
+    },
+    // "Remove it" is carried out by functions/, which can reach everything.
+    async removeReported(ids) {
+      await Promise.all(ids.map((id) => updateDoc(doc(db, "reports", id), { decision: "remove" })));
+    },
+    async dismissReports(ids) {
+      await Promise.all(ids.map((id) => deleteDoc(doc(db, "reports", id))));
+    },
+    // For someone who asked, or someone being let back in.
+    async letIn(uid, name) {
+      const batch = writeBatch(db);
+      batch.set(doc(db, "members", uid), { name, joinedAt: serverTimestamp() });
+      batch.delete(doc(db, "requests", uid));
+      batch.delete(doc(db, "removed", uid));
+      await batch.commit();
+    },
+    // Removes a member, or turns down a request. Either way they can't come back by themselves.
+    async keepOut(uid, name) {
+      const batch = writeBatch(db);
+      batch.set(doc(db, "removed", uid), { name, at: serverTimestamp() });
+      batch.delete(doc(db, "requests", uid));
+      batch.delete(doc(db, "members", uid));
+      await batch.commit();
     },
     async updateName(uid, name) {
       await updateDoc(doc(db, "members", uid), { name });

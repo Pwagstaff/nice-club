@@ -3,7 +3,6 @@
 // is filled in, so you can try the app (and show friends) before setup.
 
 const KEY = "nice-club-demo-v2";
-const DEMO_INVITE = "nice";
 
 // A date N days from today at a given hour (local time), in milliseconds.
 function at(daysFromNow, hour, minute = 0) {
@@ -18,6 +17,10 @@ function seed() {
   const h = 3600 * 1000;
   return {
     user: null,
+    // Whoever tries the demo gets to run the club.
+    requests: [{ id: "r1", name: "Taylor", email: "taylor@example.com", verified: true, at: now - h }],
+    reports: [{ id: "m1_w9", kind: "post", post: "w9", item: "w9", by: "m2", text: "Selling my old couch, my car and my roommate's bike. DM for prices!!!", from: "m1", at: now - 2 * h }],
+    invites: [], removed: [],
     members: {
       m1: { uid: "m1", name: "Jess" },
       m2: { uid: "m2", name: "Marco" },
@@ -66,7 +69,9 @@ function seed() {
         latest: [{ by: "m2", text: "I've got a 6-foot one. Come by any time." }, { by: "m5", text: "You're the best. Saturday morning?" }],
         text: "Anyone have a ladder I could borrow this weekend? I'll pay you in cookies." },
       { id: "w2", by: "m3", at: now - 2 * 24 * h, audience: "everyone", visibleTo: ["m3"], comments: 0,
-        text: "The new noodle place on Division is so good. Go hungry." }
+        text: "The new noodle place on Division is so good. Go hungry." },
+      { id: "w9", by: "m2", at: now - 3 * 24 * h, audience: "everyone", visibleTo: ["m2"], comments: 0,
+        text: "Selling my old couch, my car and my roommate's bike. DM for prices!!!" }
     ],
     comments: { // post id → newest first
       p1: [
@@ -85,7 +90,7 @@ function seed() {
 function load() {
   try {
     const raw = localStorage.getItem(KEY);
-    if (raw) return { wall: [], comments: {}, ...JSON.parse(raw) };
+    if (raw) return { wall: [], comments: {}, requests: [], reports: [], invites: [], removed: [], ...JSON.parse(raw) };
   } catch (e) { /* storage blocked: fall through to fresh data */ }
   return seed();
 }
@@ -107,7 +112,6 @@ export function createBackend() {
   };
   const watch = (set, item) => { set.add(item); setTimeout(emit, 0); return () => set.delete(item); };
   const wait = () => new Promise((r) => setTimeout(r, 120));
-  const err = (code) => Object.assign(new Error(code), { code });
   const isPast = (p) => (p.status === "scheduled" && p.repeat && p.repeat !== "none" ? p.until || Infinity : p.status === "scheduled" ? p.startAt + p.durationMins * 60000
     : p.status === "idea" ? p.activeUntil || Infinity : Infinity) < Date.now();
   // Demo photos stay in memory, so they're gone when the page is refreshed.
@@ -129,11 +133,19 @@ export function createBackend() {
     if (post) Object.assign(post, album ? { albumComments: all.length, albumLatest: latest } : { comments: all.length, latest });
     emit(); emitTalk();
   };
+  // Joining and running the club
+  let membershipWatcher = null, peopleWatcher = null, wasIn;
+  const emitPeople = () => {
+    save();
+    const me = state.user && membershipWatcher && !!state.members[state.user.uid];
+    if (membershipWatcher && me !== wasIn) { wasIn = me; membershipWatcher(me ? copy(state.members[state.user.uid]) : null); }
+    peopleWatcher?.(copy({ requests: state.requests, reports: state.reports, invites: state.invites, removed: state.removed }));
+  };
+  const drop = (list, ids) => { state[list] = state[list].filter((x) => !ids.includes(x.id)); };
   const plan = (id) => state.plans.find((x) => x.id === id);
 
   return {
     isDemo: true,
-    demoInvite: DEMO_INVITE,
 
     onUser: (cb) => watch(listeners.user, cb),
     async signInWithGoogle() { await wait(); state.user = { uid: "me", name: "", email: "you@example.com" }; emit(); },
@@ -142,12 +154,35 @@ export function createBackend() {
     async resetPassword() { await wait(); },
     async signOut() { state.user = null; emit(); },
 
-    async getMembership(uid) { await wait(); return state.members[uid] || null; },
-    async joinClub(uid, name, inviteCode) {
+    watchMembership(uid, cb) { membershipWatcher = cb; wasIn = undefined; setTimeout(emitPeople, 120); return () => { membershipWatcher = null; }; },
+    // In the demo, any invite code of the right length works.
+    async checkDoor(uid, code) { await wait(); return { asked: false, removed: false, invited: code.length === 10 }; },
+    async joinWithInvite(uid, name) { await wait(); state.members[uid] = { uid, name }; emit(); emitPeople(); },
+    async askToJoin(uid, name) { await wait(); setTimeout(() => { state.members[uid] = { uid, name }; emit(); emitPeople(); }, 1500); },
+    async report(uid, what, remove) {
       await wait();
-      if (inviteCode.trim().toLowerCase() !== DEMO_INVITE) throw err("permission-denied");
-      state.members[uid] = { uid, name };
-      emit();
+      state.reports.push({ id: `${uid}_${what.item}`, ...what, from: uid, at: Date.now() });
+      if (remove) await this.removeReported([`${uid}_${what.item}`]); else emitPeople();
+    },
+    async getOwners() { return ["me"]; },
+    watchPeople(cb) { peopleWatcher = cb; setTimeout(emitPeople, 0); return () => { peopleWatcher = null; }; },
+    async createInvite(uid, id, name) { await wait(); state.invites.unshift({ id, name, by: uid, at: Date.now(), expires: Date.now() + 30 * 86400000 }); emitPeople(); },
+    async cancelInvite(code) { drop("invites", [code]); emitPeople(); },
+    async letIn(uid, name) { drop("requests", [uid]); drop("removed", [uid]); state.members[uid] = { uid, name }; emit(); emitPeople(); },
+    async keepOut(uid, name) {
+      drop("requests", [uid]); delete state.members[uid];
+      state.removed.unshift({ id: uid, name, at: Date.now() });
+      state.plans.forEach((p) => { p.interested = p.interested.filter((u) => u !== uid); });
+      emit(); emitPeople();
+    },
+    async dismissReports(ids) { drop("reports", ids); emitPeople(); },
+    async removeReported(ids) {
+      const r = state.reports.find((x) => ids.includes(x.id));
+      drop("reports", ids); emitPeople();
+      if (r.kind === "plan") await this.deletePlan(r.post);
+      else if (r.kind === "post") await this.deleteWallPost(r.post);
+      else if (r.kind === "photo") await this.deletePhoto(r.post, r.item);
+      else await this.deleteComment(r.kind, r.post, r.item);
     },
     async updateName(uid, name) { state.members[uid].name = name; emit(); },
     watchMembers: (cb) => watch(listeners.members, cb),
@@ -283,6 +318,6 @@ export function createBackend() {
       photos[planId] = photos[planId].filter((x) => x.id !== photoId); emitPhotos();
     },
 
-    resetDemo() { try { localStorage.removeItem(KEY); } catch (e) { /* ignore */ } state = seed(); emit(); emitTalk(); }
+    resetDemo() { try { localStorage.removeItem(KEY); } catch (e) { /* ignore */ } state = seed(); emit(); emitTalk(); emitPeople(); }
   };
 }

@@ -15,6 +15,12 @@ $FB projects:list >/dev/null 2>&1 || $FB login --no-localhost || exit 1
 
 echo "== 3 of 3: sending everything to Firebase"
 if $FB deploy --only firestore,storage,functions; then
+  # The first time, asks who runs the club.
+  if ! node set-owner.mjs; then
+    echo; echo "Almost: everything was sent, but it couldn't save who runs the club."
+    echo "If Google asks you to authorize Cloud Shell, say yes, then run the same command again."
+    exit 1
+  fi
   echo; echo "ALL DONE (version $VERSION). Tell Claude it worked."
 else
   echo; echo "Something didn't finish. The first time, Firebase often needs a few minutes"
