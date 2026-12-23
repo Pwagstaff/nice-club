@@ -30,7 +30,7 @@ function seed() {
     plans: [
       { id: "p1", title: "Hike sometime this month?", details: "Thinking Multnomah Falls or Angel's Rest. Easy pace, coffee after.",
         when: "This month", minPeople: 4, status: "idea", audience: "everyone", visibleTo: ["m1"],
-        createdBy: "m1", createdAt: now - 5 * h, interested: ["m1", "m3", "m4"] },
+        createdBy: "m1", createdAt: now - 5 * h, interested: ["m1", "m3", "m4"], comments: 3 },
       { id: "p2", title: "Board game night", details: "I'll bring Wingspan and snacks. Anyone want to host?",
         when: "This weekend", minPeople: 3, status: "idea", audience: "everyone", visibleTo: ["m2"],
         createdBy: "m2", createdAt: now - 26 * h, interested: ["m2", "m5", "m1"] },
@@ -60,14 +60,31 @@ function seed() {
         when: "This weekend", minPeople: 3, status: "scheduled", audience: "everyone", visibleTo: ["m3"],
         createdBy: "m3", createdAt: now - 20 * 24 * h, interested: ["m3", "m1", "m6", "m4"],
         startAt: at(-14, 16), durationMins: 180, location: "Priya's place", options: [], votes: {} }
-    ]
+    ],
+    wall: [
+      { id: "w1", by: "m5", at: now - 3 * h, audience: "everyone", visibleTo: ["m5"], comments: 2,
+        text: "Anyone have a ladder I could borrow this weekend? I'll pay you in cookies." },
+      { id: "w2", by: "m3", at: now - 2 * 24 * h, audience: "everyone", visibleTo: ["m3"], comments: 0,
+        text: "The new noodle place on Division is so good. Go hungry." }
+    ],
+    comments: { // post id → newest first
+      p1: [
+        { id: "c3", by: "m3", at: now - 1 * h, text: "I can take three people in my car.", to: "c1", thread: "c1" },
+        { id: "c2", by: "m1", at: now - 2 * h, text: "Sunday works. Angel's Rest then?", to: "c1", thread: "c1" },
+        { id: "c1", by: "m4", at: now - 4 * h, text: "I'm free on Sundays. Can we go early to get parking?" }
+      ],
+      w1: [
+        { id: "c5", by: "m5", at: now - 1 * h, text: "You're the best. Saturday morning?", to: "c4", thread: "c4" },
+        { id: "c4", by: "m2", at: now - 2 * h, text: "I've got a 6-foot one. Come by any time." }
+      ]
+    }
   };
 }
 
 function load() {
   try {
     const raw = localStorage.getItem(KEY);
-    if (raw) return JSON.parse(raw);
+    if (raw) return { wall: [], comments: {}, ...JSON.parse(raw) };
   } catch (e) { /* storage blocked: fall through to fresh data */ }
   return seed();
 }
@@ -98,6 +115,15 @@ export function createBackend() {
   const reminders = new Set();
   let reminderWatcher = null;
   const emitPhotos = () => photoWatchers.forEach(({ planId, max, cb }) => cb((photos[planId] || []).slice(0, max)));
+  // Comments and the wall
+  const talkWatchers = new Set();
+  const emitTalk = () => { save(); talkWatchers.forEach((send) => send()); };
+  const watchTalk = (send) => { talkWatchers.add(send); setTimeout(send, 0); return () => talkWatchers.delete(send); };
+  const recount = (id) => {
+    const post = state.plans.find((x) => x.id === id) || state.wall.find((x) => x.id === id);
+    if (post) post.comments = (state.comments[id] || []).length;
+    emit(); emitTalk();
+  };
   const plan = (id) => state.plans.find((x) => x.id === id);
 
   return {
@@ -186,9 +212,32 @@ export function createBackend() {
     async setSkips(uid, planId, dates) { const p = plan(planId); p.skips = { ...(p.skips || {}), [uid]: dates }; emit(); },
     async cancelDates(planId, skipDates) { plan(planId).skipDates = skipDates; emit(); },
     async endSeries(planId) { plan(planId).until = Date.now(); emit(); },
-    async deletePlan(planId) { state.plans = state.plans.filter((x) => x.id !== planId); emit(); },
+    async deletePlan(planId) { delete state.comments[planId]; state.plans = state.plans.filter((x) => x.id !== planId); emit(); },
 
     async getPlan(planId) { return plan(planId) ? copy(plan(planId)) : null; },
+
+    watchComments: (kind, id, max, cb) => watchTalk(() => cb(copy((state.comments[id] || []).slice(0, max)))),
+    async addComment(uid, kind, id, text, reply) {
+      (state.comments[id] ||= []).unshift({ id: "c" + Date.now(), by: uid, at: Date.now(), text, ...reply });
+      recount(id);
+    },
+    async deleteComment(kind, id, commentId) {
+      state.comments[id] = state.comments[id].filter((c) => c.id !== commentId);
+      recount(id);
+    },
+    watchWall: (uid, max, cb) => watchTalk(() =>
+      cb(copy(state.wall.filter((w) => canSee(w, uid)).sort((a, b) => b.at - a.at).slice(0, max)))),
+    async getWallPost(postId) { const w = state.wall.find((x) => x.id === postId); return w ? copy(w) : null; },
+    async addWallPost(uid, { text, audience, visibleTo }) {
+      state.wall.push({ id: "w" + Date.now(), by: uid, at: Date.now(), text, audience, visibleTo });
+      emitTalk();
+    },
+    async deleteWallPost(postId) {
+      delete state.comments[postId];
+      state.wall = state.wall.filter((w) => w.id !== postId);
+      emitTalk();
+    },
+
     // Demo mode never sends real notifications; the buttons just switch.
     async enablePush() { await wait(); return "demo"; },
     async disablePush() {},
@@ -210,6 +259,6 @@ export function createBackend() {
       photos[planId] = photos[planId].filter((x) => x.id !== photoId); emitPhotos();
     },
 
-    resetDemo() { try { localStorage.removeItem(KEY); } catch (e) { /* ignore */ } state = seed(); emit(); }
+    resetDemo() { try { localStorage.removeItem(KEY); } catch (e) { /* ignore */ } state = seed(); emit(); emitTalk(); }
   };
 }

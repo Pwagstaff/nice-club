@@ -41,6 +41,17 @@ export function createBackend(config, pushKey) {
     return { id: d.id, ...data, createdAt: toMillis(data.createdAt) };
   };
   const plansCol = collection(db, "plans");
+  const wallCol = collection(db, "wall");
+  const wordsFrom = (d) => {
+    const data = d.data({ serverTimestamps: "estimate" });
+    return { id: d.id, ...data, at: toMillis(data.at) };
+  };
+  // Comments sit under what they're about. kind: "plans" or "wall".
+  const commentsCol = (kind, id) => collection(db, kind, id, "comments");
+  async function deleteComments(kind, id) {
+    const all = await getDocs(commentsCol(kind, id));
+    await Promise.all(all.docs.map((d) => deleteDoc(d.ref)));
+  }
   // Ideas for everyone, plus ideas shared with me. Always asked as two questions.
   const feeds = (uid) => [where("audience", "==", "everyone"), where("visibleTo", "array-contains", uid)];
 
@@ -234,6 +245,7 @@ export function createBackend(config, pushKey) {
     async deletePlan(planId) {
       const photos = await getDocs(collection(db, "plans", planId, "photos"));
       for (const d of photos.docs) await deletePhoto(planId, d.id);
+      await deleteComments("plans", planId);
       await deleteDoc(doc(db, "plans", planId));
     },
 
@@ -241,6 +253,53 @@ export function createBackend(config, pushKey) {
     async getPlan(planId) {
       try { const s = await getDoc(doc(db, "plans", planId)); return s.exists() ? planFrom(s) : null; }
       catch (e) { if (e.code === "permission-denied") return null; throw e; }
+    },
+
+    // ── Comments, on ideas, events and wall posts ──
+    // The newest "max", newest first. How many there are is kept on the post
+    // itself (its "comments" number) by the functions.
+    watchComments(kind, id, max, cb, onError) {
+      return onSnapshot(query(commentsCol(kind, id), orderBy("at", "desc"), limit(max)),
+        (s) => cb(s.docs.map(wordsFrom)), onError);
+    },
+    // reply: { to, thread } when answering a comment.
+    async addComment(uid, kind, id, text, reply) {
+      await addDoc(commentsCol(kind, id), { by: uid, at: serverTimestamp(), text, ...reply });
+    },
+    async deleteComment(kind, id, commentId) {
+      await deleteDoc(doc(db, kind, id, "comments", commentId));
+    },
+
+    // ── The wall ──
+    watchWall(uid, max, cb, onError) {
+      const parts = [[], []], stops = [];
+      const send = () => {
+        const byId = new Map(parts.flat().map((p) => [p.id, p]));
+        cb([...byId.values()].sort((x, y) => y.at - x.at).slice(0, max));
+      };
+      feeds(uid).forEach((feed, i) => {
+        const listen = (q, onFail) => {
+          stops[i] = onSnapshot(q, (s) => { parts[i] = s.docs.map(wordsFrom); send(); }, onFail);
+        };
+        listen(query(wallCol, feed, orderBy("at", "desc"), limit(max)), (e) => {
+          // The index isn't ready yet: load everything instead.
+          if (e.code === "failed-precondition") listen(query(wallCol, feed), onError);
+          else onError(e);
+        });
+      });
+      return () => stops.forEach((stop) => stop());
+    },
+    async getWallPost(postId) {
+      try { const s = await getDoc(doc(db, "wall", postId)); return s.exists() ? wordsFrom(s) : null; }
+      catch (e) { if (e.code === "permission-denied") return null; throw e; }
+    },
+    // audience: "everyone" for now. visibleTo: always includes the writer.
+    async addWallPost(uid, { text, audience, visibleTo }) {
+      await addDoc(wallCol, { by: uid, at: serverTimestamp(), text, audience, visibleTo });
+    },
+    async deleteWallPost(postId) {
+      await deleteComments("wall", postId);
+      await deleteDoc(doc(db, "wall", postId));
     },
 
     // ── Notifications ──

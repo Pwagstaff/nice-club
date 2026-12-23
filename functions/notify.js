@@ -83,6 +83,25 @@ export function planMessages(planId, before, after, members, now = Date.now()) {
   return out;
 }
 
+// A new comment: tells whoever posted the idea, event or wall post, and whoever
+// is being answered. kind: "plans" or "wall". answered: the comment replied to, if any.
+export function commentMessages(kind, id, post, comment, answered, members) {
+  if (!post) return [];
+  const canSee = (u) => members.has(u) && (post.audience === "everyone" || post.visibleTo.includes(u));
+  const name = members.get(comment.by) || "Someone";
+  const words = comment.text.length > 140 ? `${comment.text.slice(0, 139)}…` : comment.text;
+  const link = { planId: id, view: kind === "wall" ? "wall" : "comments" };
+  const about = kind === "wall" ? "on the wall" : `on ${post.title}`;
+  const poster = post.createdBy || post.by;
+  const out = [];
+  const add = (uid, title) => {
+    if (uid && uid !== comment.by && canSee(uid) && !out.some((m) => m.to[0] === uid)) out.push({ to: [uid], title, body: words, ...link });
+  };
+  add(answered?.by, `${name} replied to you ${about}`);
+  add(poster, kind === "wall" ? `${name} replied to your wall post` : `${name} commented ${about}`);
+  return out;
+}
+
 export async function loadMembers(db) {
   const snap = await db.collection("members").select("name").get();
   return new Map(snap.docs.map((d) => [d.id, d.get("name")]));
@@ -96,7 +115,7 @@ export async function send(db, messaging, messages) {
       const batch = devices.slice(i, i + 500);
       const res = await messaging.sendEachForMulticast({
         tokens: batch.map((d) => d.id),
-        data: { title: m.title, body: m.body, planId: m.planId },
+        data: { title: m.title, body: m.body, planId: m.planId, ...(m.view ? { view: m.view } : {}) },
         webpush: { headers: { Urgency: "high", TTL: String(3 * DAY / 1000) } }
       });
       // Forget phones that uninstalled the app or turned notifications off.

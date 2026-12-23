@@ -1,8 +1,8 @@
 // This Is Nice Social Club — app screens and behavior.
-// Prototype v3: ideas with "I'm in", choosing who sees an idea (everyone or
+// Prototype v4: ideas with "I'm in", choosing who sees an idea (everyone or
 // picked people, with private saved groups), time polls, scheduled events
 // (made from an idea or posted directly, and editable by whoever posted them),
-// and "Add to calendar" for iPhone and Google Calendar.
+// "Add to calendar" for iPhone and Google Calendar, comments, and a wall.
 
 import { firebaseConfig, pushKey } from "./firebase-config.js";
 import { ZONE, repeats, upcoming, nextDate, lastDate, isCancelled, repeatLabel, repeatRule, wallStamp } from "./functions/repeat.js";
@@ -27,6 +27,8 @@ const S = {
   eventFilter: "all",    // Events tab: "all" | "going" | "declined"
   past: null,            // past events, once asked for: { open, loading, items: Map, next, ideasOpen }
   album: null,           // open photo album: { planId, max, photos, loaded, stop }
+  talk: null,            // open comments: { kind: "plans" | "wall", id, max, comments, loaded, replyTo, confirm, stop }
+  wall: null,            // wall posts, once asked for: { max, posts, loaded, stop }
   upload: null,          // photos being added: { planId, done, total }
   tab: "ideas",
   authMode: "signin",
@@ -238,11 +240,12 @@ api.onUser(async (u) => {
 function startWatching() {
   stopWatching();
   const uid = S.user.uid;
-  unwatch.push(api.watchMembers((m) => { S.members = m; render(); }));
+  unwatch.push(api.watchMembers((m) => { S.members = m; render(); drawComments(); }));
   unwatch.push(api.watchGroups(uid, (g) => { S.groups = g; render(); }));
   unwatch.push(api.watchPlans(uid, (p) => { S.plans = p.map(withNextDate); S.plansLoaded = true; render(); },
     (e) => toast(friendlyError(e))));
   if (NOTIFY_ON) unwatch.push(api.watchReminders(uid, (r) => { S.reminders = r; render(); }));
+  if (S.tab === "wall") watchWall();
   refreshPush();
   openLinked();
   // Once per device: tidy up things I posted before past events were split off.
@@ -253,6 +256,9 @@ function stopWatching() {
   unwatch.forEach((f) => { try { f(); } catch (e) { /* ignore */ } });
   unwatch = [];
   closeAlbum();
+  if (S.talk) sheet.close();
+  S.wall?.stop?.();
+  S.wall = null;
   S.past = null;
   S.plans = []; S.plansLoaded = false; S.members = {}; S.groups = [];
 }
@@ -296,13 +302,15 @@ function pushTip() {
     <button data-action="hide-push-tip" aria-label="Dismiss">×</button></div>`;
 }
 
-// Opening a notification lands on its idea or event.
+// Opening a notification lands on its idea or event ("abc"), the comments on
+// one ("comments:abc"), or a wall post ("wall:abc").
 let linked = new URLSearchParams(location.search).get("open");
 if (linked) history.replaceState(null, "", location.pathname);
 async function openLinked() {
   if (!linked || !S.member) return;
-  const id = linked;
+  const [, view, id] = /^(?:(comments|wall):)?(.*)$/.exec(linked);
   linked = null;
+  if (view === "wall") return openWallPost(id);
   let p;
   try { p = await api.getPlan(id); } catch (e) { return toast(friendlyError(e)); }
   if (!p) return toast("That one isn't available any more.");
@@ -318,6 +326,7 @@ async function openLinked() {
     if (p.status === "scheduled" && endOf(p) < Date.now()) { S.past.items.set(id, p); S.past.open = true; }
   }
   render();
+  if (view === "comments") return openTalk("plans", id, p);
   if (p.status === "idea" && ideaEnd(p) < Date.now() && p.createdBy === S.user.uid) return openRevive(p);
   // The list may still be loading: wait briefly for the card to appear.
   for (let i = 0; i < 20; i++) {
@@ -454,13 +463,15 @@ function renderMain() {
       ${DEMO ? `<div class="demo-banner"><span>Demo mode: data stays on this device.</span>
         <button data-action="reset-demo">Reset</button></div>` : ""}
       ${installTip() || pushTip()}
-      ${S.tab === "ideas" ? ideasTab() : S.tab === "events" ? eventsTab() : S.album ? albumView() : albumsTab()}
+      ${S.tab === "ideas" ? ideasTab() : S.tab === "events" ? eventsTab() : S.tab === "wall" ? wallTab() : S.album ? albumView() : albumsTab()}
     </div>
     ${S.tab === "ideas" ? `<button class="fab" data-action="new-idea"><span>+</span> Post an idea</button>` : ""}
     ${S.tab === "events" ? `<button class="fab" data-action="new-event"><span>+</span> Post an event</button>` : ""}
+    ${S.tab === "wall" ? `<button class="fab" data-action="new-wall-post"><span>+</span> Post on the wall</button>` : ""}
     <nav class="nav"><div class="nav-inner">
       ${navBtn("ideas", "💡", "Ideas")}
       ${navBtn("events", "📅", "Events", pollsForMe)}
+      ${navBtn("wall", "💬", "Wall")}
       ${navBtn("albums", "📸", "Albums")}
     </div></nav>`;
 }
@@ -499,6 +510,7 @@ function olderCard(p) {
       ${p.details ? `<p class="details">${esc(p.details)}</p>` : ""}
       <div class="meta">Posted by ${mine ? "you" : esc(nameOf(p.createdBy))} · ${audienceLabel(p)}</div>
       <div style="margin-top:10px">${peopleButton(p, `${p.interested.length} in`)}</div>
+      ${commentsButton(p)}
       ${mine ? `<div class="owner-row">${deleteButton(p, "Delete idea")}
         <button class="small-btn primary" data-action="revive" data-id="${esc(p.id)}">Bring it back</button></div>` : ""}
     </article>`;
@@ -534,6 +546,7 @@ function ideaCard(p) {
         ${peopleButton(p, namesText(people))}
         ${inButton(p, "I'm in")}
       </div>
+      ${commentsButton(p)}
       ${mine
         ? `<div class="owner-row">
             ${deleteButton(p, "Delete idea")}
@@ -559,6 +572,10 @@ function answerButtons(p, yesLabel) {
   return `<div class="answers">${inButton(p, yesLabel)}
     <button class="in-btn no ${no ? "on" : ""}" data-action="decline" data-id="${esc(p.id)}"
       aria-pressed="${no}" ${S.pending.has(p.id) ? "disabled" : ""}>${no ? "✓ Not going" : "Not going"}</button></div>`;
+}
+function commentsButton(p) {
+  const n = p.comments || 0;
+  return `<button class="small-btn talk-btn" data-action="talk" data-id="${esc(p.id)}">💬 ${n ? `${n} ${n === 1 ? "comment" : "comments"}` : "Comment"}</button>`;
 }
 function notGoingText(p) { const n = (p.declined || []).length; return n ? ` · ${n} not going` : ""; }
 function deleteButton(p, label) {
@@ -639,6 +656,7 @@ function pollCard(p) {
         ${peopleButton(p, namesText(meFirst(p.interested)) + notGoingText(p))}
       </div>
       ${answerButtons(p, "I'm in")}
+      ${commentsButton(p)}
       ${mine ? `<div class="owner-row">${deleteButton(p, "Cancel")}</div>` : ""}
     </article>`;
 }
@@ -674,7 +692,8 @@ function eventCard(p) {
           ${NOTIFY_ON && (repeats(p) || p.startAt - Date.now() > 24 * 3600 * 1000) ? `<button class="small-btn ${S.reminders.has(p.id) ? "on" : ""}" data-action="remind" data-id="${esc(p.id)}"
             aria-pressed="${S.reminders.has(p.id)}">${S.reminders.has(p.id) ? "✓ Reminder set" : "🔔 Remind me"}</button>` : ""}
         </div>` : ""}
-      ${PHOTOS_ON && started(p) ? `<button class="small-btn" style="margin-top:12px" data-action="open-album" data-id="${esc(p.id)}">📸 Photos</button>` : ""}
+      <div class="card-links">${commentsButton(p)}
+        ${PHOTOS_ON && started(p) ? `<button class="small-btn" data-action="open-album" data-id="${esc(p.id)}">📸 Photos</button>` : ""}</div>
       <div class="owner-row">
         <span class="meta" style="margin:0">${audienceLabel(p)}</span>
         ${mine ? `<span class="owner-actions">${repeats(p)
@@ -690,9 +709,57 @@ function pastCard(p) {
       <div class="card-head"><h3>${esc(p.title)}</h3><span class="when-chip muted">${fmtDay(p.startAt)}</span></div>
       ${p.location ? `<div class="meta">📍 ${esc(p.location)}</div>` : ""}
       <div style="margin-top:10px">${peopleButton(p, `${p.interested.length} went`)}</div>
-      ${PHOTOS_ON ? `<button class="small-btn" style="margin-top:10px" data-action="open-album" data-id="${esc(p.id)}">📸 Photos</button>`
-        : `<p class="hint" style="margin:8px 0 0">📸 Photo albums are coming soon.</p>`}
+      <div class="card-links">${commentsButton(p)}
+        ${PHOTOS_ON ? `<button class="small-btn" data-action="open-album" data-id="${esc(p.id)}">📸 Photos</button>` : ""}</div>
     </article>`;
+}
+
+// ── Wall tab ────────────────────────────────────────────────
+const WALL_PAGE = 30;
+function watchWall(max = WALL_PAGE) {
+  S.wall?.stop?.();
+  const wall = S.wall = { posts: [], loaded: false, ...S.wall, max };
+  wall.stop = api.watchWall(S.user.uid, max, (posts) => {
+    wall.posts = posts; wall.loaded = true; render(); drawComments();
+  }, (e) => { wall.loaded = true; toast(friendlyError(e)); render(); });
+}
+function wallTab() {
+  const head = `<div class="section-title"><h2>Wall</h2><span></span></div>`;
+  const { posts = [], loaded, max } = S.wall || {};
+  if (!loaded) return head + `<p class="empty">Loading…</p>`;
+  if (!posts.length) {
+    return head + `<div class="empty"><div class="big">💬</div><h2>Nothing here yet</h2>
+      <p>Say hi, ask a question, or share something with the club.</p></div>`;
+  }
+  return head + posts.map(wallCard).join("")
+    + (posts.length >= max ? `<button class="small-btn more" data-action="more-wall">See more</button>` : "");
+}
+function wallCard(w) {
+  const n = w.comments || 0;
+  return `
+    <article class="card" data-post="${esc(w.id)}">
+      ${wordsHead(w)}
+      <p class="words">${esc(w.text)}</p>
+      <div class="owner-row">
+        <button class="small-btn talk-btn" data-action="talk-wall" data-post="${esc(w.id)}">💬 ${n ? `${n} ${n === 1 ? "reply" : "replies"}` : "Reply"}</button>
+        ${w.by === S.user.uid ? `<button class="link-btn ${S.confirmDelete === w.id ? "danger" : ""}" data-action="delete-wall-post" data-post="${esc(w.id)}">
+          ${S.confirmDelete === w.id ? "Tap again to delete" : "Delete"}</button>` : ""}
+      </div>
+    </article>`;
+}
+// Who wrote it and when, for wall posts and comments.
+function wordsHead(c, note = "") {
+  return `<div class="words-head">${face(c.by, true)}<b>${esc(nameOf(c.by))}</b><small>${note}${timeAgo(c.at)}</small></div>`;
+}
+async function openWallPost(id) {
+  let post;
+  try { post = await api.getWallPost(id); } catch (e) { return toast(friendlyError(e)); }
+  if (!post) return toast("That one isn't available any more.");
+  closeAlbum();
+  S.tab = "wall";
+  if (!S.wall) watchWall();
+  render();
+  openTalk("wall", id, post);
 }
 
 // ── Albums tab ──────────────────────────────────────────────
@@ -865,7 +932,8 @@ function installTip() {
 const sheet = document.createElement("dialog");
 sheet.className = "sheet";
 document.body.appendChild(sheet);
-let sheetKind = null;     // "idea" | "event" | "plan" | "profile" | "who" | "install"
+let sheetKind = null;     // "idea" | "event" | "plan" | "profile" | "who" | "talk" | "wall" | "install"
+let wallDraft = "";       // for the "post on the wall" sheet
 let whoPlan = null;       // for the "who's going" list
 let planDraft = null;     // for the "pick a time" sheet
 let reviveDraft = null;   // for the "bring it back" sheet
@@ -1072,7 +1140,7 @@ function renderProfileSheet() {
         <input class="input" name="name" maxlength="40" value="${esc(me.name)}" required></label>
       <button class="btn" type="submit">Save name</button>
       ${NOTIFY_ON ? `<div class="group-row" style="margin-top:14px"><div><b>🔔 Notifications on this phone</b><br>
-          <small class="hint">Invites, changes to plans you're in, and reminders you ask for</small></div>
+          <small class="hint">Invites, changes to plans you're in, comments and replies to you, and reminders you ask for</small></div>
           <button type="button" class="small-btn ${pushOn() ? "" : "primary"}" data-sheet="push">${pushOn() ? "Turn off" : "Turn on"}</button></div>` : ""}
       <div class="field" style="margin-top:22px"><span>Your private groups</span>
         ${S.groups.length ? S.groups.map((g) => `
@@ -1082,6 +1150,121 @@ function renderProfileSheet() {
       </div>
       <button class="btn secondary" type="button" data-sheet="signout">Sign out</button>
       <p class="hint" style="text-align:center;margin-top:14px">Signed in as ${esc(S.user.email)}</p>
+    </form>`;
+}
+
+// ── Comments, for ideas, events and wall posts ──────────────
+const TALK_PAGE = 100;
+// post: used when it isn't in the loaded lists, such as when a notification opens the app.
+function openTalk(kind, id, post = null) {
+  S.talk?.stop?.();
+  S.talk = { kind, id, post, max: TALK_PAGE, comments: [], loaded: false, replyTo: null, confirm: null, stop: null };
+  watchComments();
+  openSheet("talk");
+}
+function watchComments() {
+  const talk = S.talk;
+  talk.stop?.();
+  talk.stop = api.watchComments(talk.kind, talk.id, talk.max, (comments) => {
+    talk.comments = comments; talk.loaded = true; drawComments();
+  }, (e) => { talk.loaded = true; toast(friendlyError(e)); drawComments(); });
+}
+sheet.addEventListener("close", () => {
+  if (sheet.open && sheetKind === "talk") return;   // already reopened on another conversation
+  S.talk?.stop?.();
+  S.talk = null;
+});
+function talkPost() {
+  const { kind, id, post } = S.talk;
+  return (kind === "plans" ? findPlan(id) : S.wall?.posts.find((w) => w.id === id)) || post;
+}
+function renderTalkSheet() {
+  const post = talkPost();
+  if (!post) return sheet.close();
+  const wall = S.talk.kind === "wall";
+  sheet.innerHTML = `
+    <div class="sheet-body talk">
+      ${sheetHead(wall ? "Replies" : "Comments")}
+      ${wall ? `<div class="talk-post">${wordsHead(post)}<p class="words">${esc(post.text)}</p></div>`
+        : `<p class="hint" style="margin:-8px 0 8px">${esc(post.title)} · ${audienceLabel(post)}</p>`}
+      <div id="talk-list"></div>
+      <form id="talk-form" class="talk-form" novalidate>
+        <p class="hint" id="talk-replying" hidden></p>
+        <div class="talk-row">
+          <textarea class="input" name="text" rows="1" maxlength="1000" aria-label="${wall ? "Your reply" : "Your comment"}" placeholder="${wall ? "Write a reply…" : "Add a comment…"}"></textarea>
+          <button class="small-btn primary" type="submit">Send</button>
+        </div>
+      </form>
+    </div>`;
+  drawComments();
+}
+// Only redraws the list, so nobody loses what they're typing.
+function drawComments() {
+  const list = S.talk && sheet.querySelector("#talk-list");
+  if (!list) return;
+  const { kind, comments, loaded, max, replyTo } = S.talk;
+  const replying = sheet.querySelector("#talk-replying");
+  replying.hidden = !replyTo;
+  if (replyTo) {
+    replying.innerHTML = `Replying to ${replyTo.by === S.user.uid ? "yourself" : `<b>${esc(nameOf(replyTo.by))}</b>`}
+      <button type="button" class="link-btn" data-sheet="cancel-reply">Cancel</button>`;
+  }
+  // Oldest conversation first, each with its replies underneath.
+  const byId = new Map(comments.map((c) => [c.id, c]));
+  const threads = new Map();
+  [...comments].reverse().forEach((c) => {
+    const key = c.thread || c.id;
+    if (!threads.has(key)) threads.set(key, []);
+    threads.get(key).push(c);
+  });
+  list.innerHTML = !loaded ? `<p class="hint">Loading…</p>`
+    : (comments.length >= max ? `<button type="button" class="small-btn more" data-sheet="more-comments">See earlier</button>` : "")
+      + [...threads].map(([key, all]) => {
+        const first = byId.get(key);
+        const replies = all.filter((c) => c !== first);
+        return `<div class="thread">${first ? commentRow(first) : `<p class="hint">${comments.length >= max ? "Earlier comment" : "Deleted comment"}</p>`}
+          ${replies.length ? `<div class="replies">${replies.map((c) => commentRow(c, byId.get(c.to))).join("")}</div>` : ""}</div>`;
+      }).join("")
+      + (comments.length ? "" : `<p class="hint">${kind === "wall" ? "No replies yet." : "No comments yet. This is a good place to work out the details."}</p>`);
+}
+function commentRow(c, answered) {
+  const mine = c.by === S.user.uid;
+  const post = talkPost();
+  const canDelete = mine || (post && (post.createdBy || post.by) === S.user.uid);
+  const sure = S.talk.confirm === c.id;
+  // Say who a reply is for when it answers another reply.
+  const to = answered && answered.id !== c.thread ? `to ${answered.by === S.user.uid ? "you" : esc(nameOf(answered.by))} · ` : "";
+  return `<div class="comment">${wordsHead(c, to)}
+    <p class="words">${esc(c.text)}</p>
+    <div class="comment-btns"><button type="button" class="link-btn" data-sheet="reply" data-val="${esc(c.id)}">Reply</button>
+      ${canDelete ? `<button type="button" class="link-btn ${sure ? "danger" : ""}" data-sheet="delete-comment" data-val="${esc(c.id)}">${sure ? "Tap again to delete" : "Delete"}</button>` : ""}</div></div>`;
+}
+async function sendComment(form) {
+  const talk = S.talk, box = form.text;
+  const text = box.value.trim();
+  if (!text) return box.focus();
+  const { replyTo } = talk;
+  // Show it right away. It sends by itself once there's a connection.
+  box.value = ""; box.style.height = "";
+  talk.replyTo = null; drawComments();
+  const sending = api.addComment(S.user.uid, talk.kind, talk.id, text,
+    replyTo ? { to: replyTo.id, thread: replyTo.thread || replyTo.id } : undefined);
+  if (!replyTo) sheet.scrollTop = sheet.scrollHeight;
+  try { await sending; }
+  catch (e) {
+    toast(friendlyError(e));
+    if (S.talk === talk && !box.value) { box.value = text; talk.replyTo = replyTo; drawComments(); }
+  }
+}
+function renderWallSheet() {
+  sheet.innerHTML = `
+    <form class="sheet-body" id="wall-form" novalidate>
+      ${sheetHead("Post on the wall")}
+      <label class="field"><span>What's on your mind?</span>
+        <textarea class="input" name="text" maxlength="1000" rows="4">${esc(wallDraft)}</textarea></label>
+      <p class="hint" style="margin:-4px 0 14px">🌍 Everyone in the club can see this and reply.</p>
+      <p class="error" id="sheet-error" hidden></p>
+      <button class="btn" type="submit">Post</button>
     </form>`;
 }
 
@@ -1174,7 +1357,7 @@ function renderInstallSheet() {
 
 function openSheet(kind) {
   sheetKind = kind;
-  ({ idea: renderIdeaSheet, event: renderEventSheet, plan: renderPlanSheet, profile: renderProfileSheet, revive: renderReviveSheet, dates: renderDatesSheet, who: renderWhoSheet, install: renderInstallSheet })[kind]();
+  ({ idea: renderIdeaSheet, event: renderEventSheet, plan: renderPlanSheet, profile: renderProfileSheet, revive: renderReviveSheet, dates: renderDatesSheet, who: renderWhoSheet, talk: renderTalkSheet, wall: renderWallSheet, install: renderInstallSheet })[kind]();
   if (!sheet.open) sheet.showModal();
 }
 function rerenderSheet() {
@@ -1226,6 +1409,22 @@ sheet.addEventListener("click", async (e) => {
     case "delete-group":
       try { await api.deleteGroup(S.user.uid, val); rerenderSheet(); } catch (ex) { toast(friendlyError(ex)); }
       break;
+    case "reply":
+      S.talk.replyTo = S.talk.comments.find((c) => c.id === val);
+      drawComments();
+      sheet.querySelector("#talk-form textarea").focus();
+      break;
+    case "cancel-reply": S.talk.replyTo = null; drawComments(); break;
+    case "more-comments": S.talk.max += TALK_PAGE; watchComments(); break;
+    case "delete-comment": {
+      const talk = S.talk;
+      if (talk.confirm !== val) { talk.confirm = val; drawComments(); break; }
+      talk.confirm = null;
+      if (talk.replyTo?.id === val) talk.replyTo = null;
+      try { await api.deleteComment(talk.kind, talk.id, val); } catch (ex) { toast(friendlyError(ex)); }
+      drawComments();
+      break;
+    }
     case "add-opt": planDraft.options.push(blankOption()); rerenderSheet(); break;
     case "remove-opt": planDraft.options = planDraft.options.filter((o) => o.id !== val); rerenderSheet(); break;
     case "signout": sheet.close(); await turnOffPush(); api.signOut(); break;
@@ -1263,6 +1462,8 @@ sheet.addEventListener("click", async (e) => {
 
 sheet.addEventListener("input", (e) => {
   const t = e.target;
+  if (sheetKind === "wall") wallDraft = t.value;
+  if (sheetKind === "talk") { t.style.height = "auto"; t.style.height = `${Math.min(t.scrollHeight + 3, 140)}px`; }
   if (sheetKind === "idea" && t.name === "title") S.draft.title = t.value;
   if (sheetKind === "idea" && t.name === "details") S.draft.details = t.value;
   if (sheetKind === "idea" && t.name === "date") S.draft.date = t.value;
@@ -1303,6 +1504,20 @@ sheet.addEventListener("submit", async (e) => {
   e.preventDefault();
   const btn = e.target.querySelector('[type="submit"]');
   const uid = S.user.uid;
+
+  if (sheetKind === "talk") return sendComment(e.target);
+
+  if (sheetKind === "wall") {
+    const text = wallDraft.trim();
+    if (!text) return sheetError("Write something first.");
+    btn.disabled = true;
+    try {
+      await api.addWallPost(uid, { text, audience: "everyone", visibleTo: [uid] });
+      wallDraft = "";
+      sheet.close(); window.scrollTo(0, 0);
+      toast("Posted 💬");
+    } catch (ex) { sheetError(friendlyError(ex)); btn.disabled = false; }
+  }
 
   if (sheetKind === "idea") {
     const d = S.draft;
@@ -1391,7 +1606,7 @@ $app.addEventListener("click", async (e) => {
   const action = el.dataset.action;
   const id = el.dataset.id;
   const p = id ? findPlan(id) : null;
-  if (action !== "delete" && S.confirmDelete) { S.confirmDelete = null; render(); }
+  if (!action.startsWith("delete") && S.confirmDelete) { S.confirmDelete = null; render(); }
 
   switch (action) {
     case "google":
@@ -1428,8 +1643,21 @@ $app.addEventListener("click", async (e) => {
     case "tab":
       closeAlbum();
       S.tab = el.dataset.tab; render(); window.scrollTo(0, 0);
+      if (S.tab === "wall" && !S.wall) watchWall();
       if (PHOTOS_ON && S.tab === "albums" && !S.past) loadPast("scheduled");
       break;
+    case "talk": if (p) openTalk("plans", id); break;
+    case "talk-wall": openTalk("wall", el.dataset.post); break;
+    case "new-wall-post": openSheet("wall"); sheet.querySelector("textarea").focus(); break;
+    case "more-wall": watchWall(S.wall.max + WALL_PAGE); break;
+    case "delete-wall-post": {
+      const post = el.dataset.post;
+      if (S.confirmDelete !== post) { S.confirmDelete = post; render(); break; }
+      S.confirmDelete = null;
+      try { await api.deleteWallPost(post); toast("Deleted"); } catch (ex) { toast(friendlyError(ex)); }
+      render();
+      break;
+    }
     case "show-past":
       S.past ||= newPast();
       S.past.open = true;

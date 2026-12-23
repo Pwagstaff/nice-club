@@ -2,7 +2,7 @@
 // Strategy: always try the network first (so updates show up right away),
 // and fall back to the saved copy when offline.
 // If you ever change file names, bump this version number.
-const CACHE = "nice-club-v9-1";
+const CACHE = "nice-club-v10";
 const SHELL = [
   "./", "index.html", "styles.css", "app.js", "firebase-config.js",
   "backend-firebase.js", "functions/repeat.js", "backend-demo.js", "manifest.webmanifest",
@@ -39,21 +39,23 @@ self.addEventListener("fetch", (e) => {
 
 // ── Notifications (sent by functions/notify.js) ──
 self.addEventListener("push", (e) => {
-  const { title, body, planId } = (e.data?.json() || {}).data || {};
+  const { title, body, planId, view } = (e.data?.json() || {}).data || {};
+  // What to open: an idea or event ("abc"), its comments ("comments:abc"), or a wall post ("wall:abc").
+  const target = planId && view ? `${view}:${planId}` : planId;
   // iPhones require every push to show something.
   e.waitUntil(self.registration.showNotification(title || "This Is Nice Social Club", {
     body: body || "Something's new. Tap to see it.",
     icon: "icons/icon-192.png", badge: "icons/icon-192.png",
-    tag: planId, renotify: !!planId, data: { planId }
+    tag: target, renotify: !!target, data: { target }
   }));
 });
 self.addEventListener("notificationclick", (e) => {
   e.notification.close();
-  const planId = e.notification.data?.planId;
+  const target = e.notification.data?.target;
   e.waitUntil((async () => {
     const [open] = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-    if (!open) return self.clients.openWindow(planId ? `./?open=${encodeURIComponent(planId)}` : "./");
+    if (!open) return self.clients.openWindow(target ? `./?open=${encodeURIComponent(target)}` : "./");
     await open.focus();
-    if (planId) open.postMessage({ open: planId });
+    if (target) open.postMessage({ open: target });
   })());
 });

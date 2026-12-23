@@ -12,6 +12,9 @@ rules_version = '2';
 //  • People can only change their own things (their "I'm in", their votes,
 //    their name). Only the person who posted an idea or event can edit,
 //    schedule, or delete it, or change who it's for.
+//  • Comments can be read and added by everyone who can see the idea, event,
+//    or wall post they're on. The writer can delete them, and so can whoever
+//    posted the thing they're on.
 
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -28,6 +31,24 @@ service cloud.firestore {
     }
     function validName(n) {
       return n is string && n.size() >= 1 && n.size() <= 40;
+    }
+
+    // For ideas, events and wall posts: is it for me?
+    function canSee(data) {
+      return data.audience == 'everyone' || request.auth.uid in data.visibleTo;
+    }
+    // Comments and wall posts.
+    function validWords(d) {
+      return d.by == request.auth.uid && d.at == request.time
+        && d.text is string && d.text.size() >= 1 && d.text.size() <= 1000;
+    }
+    // A reply says which comment it answers (to) and which conversation it's in (thread).
+    function validComment(d) {
+      return validWords(d)
+        && (d.keys().hasOnly(['by', 'at', 'text'])
+          || (d.keys().hasOnly(['by', 'at', 'text', 'to', 'thread'])
+            && d.to is string && d.to.size() <= 40
+            && d.thread is string && d.thread.size() <= 40));
     }
 
     // Club settings (invite code). Only editable in the Firebase console.
@@ -71,9 +92,6 @@ service cloud.firestore {
 
     // A plan starts as an idea, can become a time poll, then a scheduled event.
     match /plans/{planId} {
-      function canSee(data) {
-        return data.audience == 'everyone' || request.auth.uid in data.visibleTo;
-      }
       function isCreator() {
         return resource.data.createdBy == request.auth.uid;
       }
@@ -200,12 +218,20 @@ service cloud.firestore {
 
       allow delete: if isMember() && isCreator();
 
+      function plan() {
+        return get(/databases/$(database)/documents/plans/$(planId)).data;
+      }
+
+      match /comments/{commentId} {
+        allow read: if isMember() && canSee(plan());
+        allow create: if isMember() && canSee(plan()) && validComment(request.resource.data);
+        allow delete: if isMember()
+          && (resource.data.by == request.auth.uid || plan().createdBy == request.auth.uid);
+      }
+
       // Photo album: a small preview per photo. The photo itself is in
       // Firebase Storage (see storage.rules), which checks that this exists.
       match /photos/{photoId} {
-        function plan() {
-          return get(/databases/$(database)/documents/plans/$(planId)).data;
-        }
         // Every new photo has to be counted in the same step, one at a time.
         function countedNow() {
           let counter = getAfter(/databases/$(database)/documents/uploads/$(request.auth.uid)).data;
@@ -223,6 +249,32 @@ service cloud.firestore {
           && countedNow();
         allow delete: if isMember()
           && (resource.data.by == request.auth.uid || plan().createdBy == request.auth.uid);
+      }
+    }
+
+    // The wall. Posts go to everyone for now, but each one already stores who
+    // it's for, so friends or chosen people can be added later. Replies go to
+    // whoever can see the post.
+    match /wall/{postId} {
+      function post() {
+        return get(/databases/$(database)/documents/wall/$(postId)).data;
+      }
+      allow read: if isMember() && canSee(resource.data);
+      allow create: if isMember()
+        && request.resource.data.keys().hasOnly(['by', 'at', 'text', 'audience', 'visibleTo'])
+        && validWords(request.resource.data)
+        && request.resource.data.audience in ['everyone', 'friends', 'people']
+        && request.resource.data.visibleTo is list
+        && request.resource.data.visibleTo.size() <= 200
+        && request.auth.uid in request.resource.data.visibleTo;
+      allow update: if false;
+      allow delete: if isMember() && resource.data.by == request.auth.uid;
+
+      match /comments/{commentId} {
+        allow read: if isMember() && canSee(post());
+        allow create: if isMember() && canSee(post()) && validComment(request.resource.data);
+        allow delete: if isMember()
+          && (resource.data.by == request.auth.uid || post().by == request.auth.uid);
       }
     }
 

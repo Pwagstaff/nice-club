@@ -2,7 +2,7 @@
 
 A small app for a friend group: post an idea → friends tap **I'm in** → pick a time → event → shared photo album.
 
-**What works now (prototype v3)**
+**What works now (prototype v4)**
 - Sign in, then join the club with an invite code
 - Post ideas with a rough "when" or a certain date (time optional), and how many people it takes
 - **Choose who sees it:** everyone in the club, or specific people. People who aren't picked never see the idea.
@@ -14,7 +14,9 @@ A small app for a friend group: post an idea → friends tap **I'm in** → pick
 - **Photo albums** for events that have started (once Firebase Storage is set up): photos are shrunk on the phone first, and each person can add 50 in 24 hours
 - **Repeating** ideas and events: every week, every 2 weeks or every month (same weekday, like the second Friday, or same date, like the 15th). One post and one answer cover the series, people can skip single dates, and the poster can cancel one date or end the series
 - **Older ideas:** ideas leave the main list when their week, weekend, month or date is over ("Sometime" lasts 60 days). They move to "See older ideas", where the poster can bring them back
-- **Notifications** (once set up): new invites, changes to things you're in, an optional "Remind me" the day before, and a note to the poster when an idea's time passes
+- **Comments** on ideas and events, with replies, for everyone who can see them
+- **Wall:** posts and replies for the whole club, on their own tab
+- **Notifications** (once set up): new invites, changes to things you're in, comments on what you posted, replies to you, an optional "Remind me" the day before, and a note to the poster when an idea's time passes
 - **Add to calendar** once you're going: "Apple / Outlook" (an .ics file that opens the iPhone's Add Event screen) or "Google Calendar" (opens Google Calendar pre-filled)
 
 To get it running, follow **SETUP.md**. Already set it up? Re-paste `firestore.rules` into Firebase (the rules changed) and upload the new files.
@@ -54,6 +56,10 @@ plans/{planId}                   { title, details, when, minPeople,
 members/{uid}/devices/{token}    { at }                           ← phones that get notifications; private
 members/{uid}/reminders/{planId} { at }                           ← "Remind me" taps; private
 plans/{planId}/photos/{photoId}  { by, at, thumb }                ← small preview; the file is in Storage at photos/{planId}/{photoId}
+plans/{planId}/comments/{id}     { by, at, text, to, thread }     ← to: the comment being answered; thread: the first comment in that conversation
+wall/{postId}                    { by, at, text, audience, visibleTo }  ← audience is "everyone" for now; the rules also allow "friends" and "people"
+wall/{postId}/comments/{id}      same as comments on plans; whoever can see the post can see and add replies
+                                 (plans and wall posts also get "comments", the count, kept by functions/)
 uploads/{uid}                    { start, count, lastId, lastAt } ← daily photo limit
 ```
 
@@ -65,5 +71,6 @@ Known prototype limits:
 - Calendar entries are copies. If an event's time changes later, people need to re-add it.
 
 ## Later ideas (not built)
+- **Friends-only wall posts:** post with audience "friends" and the friends' ids in `visibleTo`. The rules and lists already handle it; it needs a friends list and a choice on the post form.
 - **Friends and connections:** replace "one club with an invite code" with people connecting to each other, so friends-of-friends can be included and everyone sees the invites from the circles around them.
 - Store apps (wrap with Capacitor)

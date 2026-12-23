@@ -3,7 +3,11 @@
     { "collectionGroup": "plans", "queryScope": "COLLECTION", "fields": [
       { "fieldPath": "audience", "order": "ASCENDING" }, { "fieldPath": "activeUntil", "order": "DESCENDING" } ] },
     { "collectionGroup": "plans", "queryScope": "COLLECTION", "fields": [
-      { "fieldPath": "visibleTo", "arrayConfig": "CONTAINS" }, { "fieldPath": "activeUntil", "order": "DESCENDING" } ] }
+      { "fieldPath": "visibleTo", "arrayConfig": "CONTAINS" }, { "fieldPath": "activeUntil", "order": "DESCENDING" } ] },
+    { "collectionGroup": "wall", "queryScope": "COLLECTION", "fields": [
+      { "fieldPath": "audience", "order": "ASCENDING" }, { "fieldPath": "at", "order": "DESCENDING" } ] },
+    { "collectionGroup": "wall", "queryScope": "COLLECTION", "fields": [
+      { "fieldPath": "visibleTo", "arrayConfig": "CONTAINS" }, { "fieldPath": "at", "order": "DESCENDING" } ] }
   ],
   "fieldOverrides": []
 }
