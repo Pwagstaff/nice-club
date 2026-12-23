@@ -10,7 +10,8 @@ A small app for a friend group: post an idea → friends tap **I'm in** → pick
 - **Pick a time:** whoever posted the idea adds one time to schedule it, or several to run a quick poll. Friends tick the times that work; the poster taps "Pick this."
 - **Post an event** directly from the Events tab when the plan is already set, with the same choice of who sees it
 - **Edit an event** you posted: title, time, place, details, and who's invited. Anyone you un-invite is taken off the "going" list and stops seeing it.
-- **Events tab:** polls, upcoming events, past events
+- **Events tab:** polls and upcoming events. Past events load only when someone taps "See past events", which keeps database use low.
+- **Photo albums** for events that have started (once Firebase Storage is set up): photos are shrunk on the phone first, and each person can add 50 in 24 hours
 - **Add to calendar** once you're going: "Apple / Outlook" (an .ics file that opens the iPhone's Add Event screen) or "Google Calendar" (opens Google Calendar pre-filled)
 
 To get it running, follow **SETUP.md**. Already set it up? Re-paste `firestore.rules` into Firebase (the rules changed) and upload the new files.
@@ -26,6 +27,7 @@ To get it running, follow **SETUP.md**. Already set it up? Re-paste `firestore.r
 | `backend-firebase.js` | Talks to Firebase (sign-in and database) |
 | `backend-demo.js` | Pretend backend for demo mode, with sample friends, a poll, and events |
 | `firestore.rules` | Security rules: who can read and change what. Paste into the Firebase console. |
+| `storage.rules` | Security rules for photo files. Paste into the Firebase console under Storage. |
 | `manifest.webmanifest`, `sw.js`, `icons/` | Let people install it on their home screen and open it offline |
 
 ## Data structure (Firestore)
@@ -40,7 +42,10 @@ plans/{planId}                   { title, details, when, minPeople,
                                    status: "idea" | "polling" | "scheduled",
                                    createdBy, createdAt, interested: [uids],
                                    options: [{ id, startAt }], votes: { uid: [optionIds] },
-                                   startAt, durationMins, location }
+                                   startAt, durationMins, location,
+                                   activeUntil }  ← end time, or 9000000000000000 while no time is set
+plans/{planId}/photos/{photoId}  { by, at, thumb }                ← small preview; the file is in Storage at photos/{planId}/{photoId}
+uploads/{uid}                    { start, count, lastId, lastAt } ← daily photo limit
 ```
 
 Known prototype limits:
@@ -51,5 +56,4 @@ Known prototype limits:
 ## Later ideas (not built)
 - **Friends and connections:** replace "one club with an invite code" with people connecting to each other, so friends-of-friends can be included and everyone sees the invites from the circles around them.
 - Reminders (push notifications; on iPhone these need the app added to the home screen)
-- Photo albums after events (needs Firebase's card-required plan or another photo service)
 - Store apps (wrap with Capacitor)

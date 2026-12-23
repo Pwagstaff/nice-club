@@ -110,6 +110,13 @@ service cloud.firestore {
           && d.durationMins is int && d.durationMins > 0 && d.durationMins <= 1440
           && d.location is string && d.location.size() <= 120;
       }
+      // activeUntil says when a post moves to "past events": when it ends, or
+      // a far-off number while it has no set time. (Optional for older posts.)
+      function validActiveUntil(d) {
+        return !('activeUntil' in d)
+          || (d.status == 'scheduled' && d.activeUntil == d.startAt + d.durationMins * 60000)
+          || (d.status != 'scheduled' && d.activeUntil == 9000000000000000);
+      }
       // An edit can take someone off the "going" list only if they're no
       // longer invited, and can never add anyone.
       function onlyDropsUninvited() {
@@ -123,6 +130,7 @@ service cloud.firestore {
 
       allow create: if isMember()
         && validPost(request.resource.data)
+        && validActiveUntil(request.resource.data)
         && request.resource.data.createdBy == request.auth.uid
         && request.resource.data.createdAt == request.time
         && request.resource.data.interested == [request.auth.uid]
@@ -130,12 +138,12 @@ service cloud.firestore {
           // An idea
           (request.resource.data.status == 'idea'
             && request.resource.data.keys().hasOnly(['title', 'details', 'when', 'minPeople', 'status',
-                 'createdBy', 'createdAt', 'interested', 'audience', 'visibleTo']))
+                 'createdBy', 'createdAt', 'interested', 'audience', 'visibleTo', 'activeUntil']))
           // An event with a set time
           || (request.resource.data.status == 'scheduled'
             && request.resource.data.keys().hasOnly(['title', 'details', 'when', 'minPeople', 'status',
                  'createdBy', 'createdAt', 'interested', 'audience', 'visibleTo',
-                 'startAt', 'durationMins', 'location'])
+                 'startAt', 'durationMins', 'location', 'activeUntil'])
             && validEvent(request.resource.data))
         );
 
@@ -146,18 +154,69 @@ service cloud.firestore {
         || (onlyChanged(['votes']) && votingOnlyForMe())
         // The creator plans it: sets times, location, length, locks a time.
         || (isCreator()
-            && onlyChanged(['status', 'options', 'votes', 'startAt', 'durationMins', 'location'])
+            && onlyChanged(['status', 'options', 'votes', 'startAt', 'durationMins', 'location', 'activeUntil'])
+            && validActiveUntil(request.resource.data)
             && request.resource.data.status in ['idea', 'polling', 'scheduled', 'done'])
         // The creator edits it: details, time, place, and who it's for.
         || (isCreator()
             && onlyChanged(['title', 'details', 'when', 'minPeople', 'startAt', 'durationMins', 'location',
-                 'audience', 'visibleTo', 'interested'])
+                 'audience', 'visibleTo', 'interested', 'activeUntil'])
             && validPost(request.resource.data)
+            && validActiveUntil(request.resource.data)
             && (request.resource.data.status != 'scheduled' || validEvent(request.resource.data))
             && onlyDropsUninvited())
       );
 
       allow delete: if isMember() && isCreator();
+
+      // Photo album: a small preview per photo. The photo itself is in
+      // Firebase Storage (see storage.rules), which checks that this exists.
+      match /photos/{photoId} {
+        function plan() {
+          return get(/databases/$(database)/documents/plans/$(planId)).data;
+        }
+        // Every new photo has to be counted in the same step, one at a time.
+        function countedNow() {
+          let counter = getAfter(/databases/$(database)/documents/uploads/$(request.auth.uid)).data;
+          return counter.lastId == photoId && counter.lastAt == request.time;
+        }
+        allow read: if isMember() && canSee(plan());
+        allow create: if isMember() && canSee(plan())
+          && plan().status == 'scheduled'
+          && plan().startAt <= request.time.toMillis()
+          && request.resource.data.keys().hasOnly(['by', 'at', 'thumb'])
+          && request.resource.data.by == request.auth.uid
+          && request.resource.data.at == request.time
+          && request.resource.data.thumb is string
+          && request.resource.data.thumb.size() <= 40000
+          && countedNow();
+        allow delete: if isMember()
+          && (resource.data.by == request.auth.uid || plan().createdBy == request.auth.uid);
+      }
+    }
+
+    // How many photos each person has added lately: at most 50 in 24 hours.
+    match /uploads/{uid} {
+      function mine() {
+        return isMember() && request.auth.uid == uid;
+      }
+      function counts() {
+        let d = request.resource.data;
+        return d.keys().hasOnly(['start', 'count', 'lastId', 'lastAt'])
+          && d.lastId is string && d.lastAt == request.time;
+      }
+      function freshStart() {
+        return request.resource.data.count == 1 && request.resource.data.start == request.time;
+      }
+      allow read: if mine();
+      allow create: if mine() && counts() && freshStart();
+      allow update: if mine() && counts() && (
+        (resource.data.start + duration.value(24, 'h') <= request.time && freshStart())
+        || (request.resource.data.start == resource.data.start
+            && request.resource.data.count == resource.data.count + 1
+            && request.resource.data.count <= 50)
+      );
+      allow delete: if false;
     }
   }
 }

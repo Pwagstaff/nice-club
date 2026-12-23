@@ -80,12 +80,17 @@ export function createBackend() {
     listeners.user.forEach((cb) => cb(state.user));
     listeners.members.forEach((cb) => cb({ ...state.members }));
     listeners.plans.forEach(({ uid, cb }) =>
-      cb(copy(state.plans.filter((p) => canSee(p, uid)).sort((a, b) => b.createdAt - a.createdAt))));
+      cb(copy(state.plans.filter((p) => canSee(p, uid) && !isPast(p)).sort((a, b) => b.createdAt - a.createdAt))));
     listeners.groups.forEach(({ uid, cb }) => cb(copy(state.groups[uid] || [])));
   };
   const watch = (set, item) => { set.add(item); setTimeout(emit, 0); return () => set.delete(item); };
   const wait = () => new Promise((r) => setTimeout(r, 120));
   const err = (code) => Object.assign(new Error(code), { code });
+  const isPast = (p) => p.status === "scheduled" && p.startAt + p.durationMins * 60000 < Date.now();
+  // Demo photos stay in memory, so they're gone when the page is refreshed.
+  const photos = {};              // planId → [{ id, by, thumb, url }]
+  const photoWatchers = new Set();
+  const emitPhotos = () => photoWatchers.forEach(({ planId, max, cb }) => cb((photos[planId] || []).slice(0, max)));
   const plan = (id) => state.plans.find((x) => x.id === id);
 
   return {
@@ -121,6 +126,11 @@ export function createBackend() {
     },
 
     watchPlans: (uid, cb) => watch(listeners.plans, { uid, cb }),
+    async loadPastPlans(uid) {
+      await wait();
+      return { plans: copy(state.plans.filter((p) => canSee(p, uid) && isPast(p))), next: null };
+    },
+    async upgradeMyPlans() {},
     async createPlan(uid, { title, details, when, minPeople, audience, visibleTo }) {
       await wait();
       state.plans.push({ id: "p" + Date.now(), title, details, when, minPeople, audience, visibleTo,
@@ -158,12 +168,27 @@ export function createBackend() {
       p.votes = { ...(p.votes || {}), [uid]: optionIds };
       emit();
     },
-    async lockTime(planId, startAt) {
+    async lockTime(planId, startAt, durationMins) {
       const p = plan(planId); if (!p) return;
-      Object.assign(p, { status: "scheduled", startAt });
+      Object.assign(p, { status: "scheduled", startAt, durationMins });
       emit();
     },
     async deletePlan(planId) { state.plans = state.plans.filter((x) => x.id !== planId); emit(); },
+
+    watchPhotos(planId, max, cb) {
+      const w = { planId, max, cb };
+      photoWatchers.add(w); setTimeout(emitPhotos, 0);
+      return () => photoWatchers.delete(w);
+    },
+    async addPhoto(uid, planId, { file, thumb }) {
+      await wait();
+      (photos[planId] ||= []).unshift({ id: "ph" + Date.now(), by: uid, thumb, url: URL.createObjectURL(file) });
+      emitPhotos();
+    },
+    async photoUrl(planId, photoId) { return photos[planId].find((x) => x.id === photoId).url; },
+    async deletePhoto(planId, photoId) {
+      photos[planId] = photos[planId].filter((x) => x.id !== photoId); emitPhotos();
+    },
 
     resetDemo() { try { localStorage.removeItem(KEY); } catch (e) { /* ignore */ } state = seed(); emit(); }
   };

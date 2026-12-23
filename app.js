@@ -11,6 +11,8 @@ const { createBackend } = DEMO
   ? await import("./backend-demo.js")
   : await import("./backend-firebase.js");
 const api = createBackend(firebaseConfig);
+// Turn on once Firebase Storage is set up (SETUP.md, step 8).
+const PHOTOS_ON = DEMO || false;
 
 // ── App state ───────────────────────────────────────────────
 const freshDraft = () => ({ title: "", details: "", when: "This month", minPeople: 3, audience: "everyone", picked: new Set() });
@@ -21,6 +23,9 @@ const S = {
   groups: [],            // my private saved groups
   plans: [],             // everything I can see, newest first
   plansLoaded: false,
+  past: null,            // past events, once asked for: { open, loading, items: Map, next }
+  album: null,           // open photo album: { planId, max, photos, loaded, stop }
+  upload: null,          // photos being added: { planId, done, total }
   tab: "ideas",
   authMode: "signin",
   authError: "",
@@ -105,6 +110,10 @@ function friendlyError(e) {
     "auth/operation-not-allowed": "This sign-in method isn't turned on yet (see SETUP.md, step 4).",
     "auth/network-request-failed": "No connection. Check your internet and try again.",
     "permission-denied": "That didn't work. The app said you don't have permission.",
+    "failed-precondition": "Firebase is still getting this ready. Try again in a few minutes.",
+    "photo-limit": "You've added 50 photos in the last day, which is the limit. Try again tomorrow.",
+    "photo-unreadable": "That photo couldn't be opened. Try a JPEG or PNG.",
+    "storage/unauthorized": "That photo couldn't be opened or added.",
     "unavailable": "You're offline. It'll sync when you're back online."
   };
   for (const k in map) if (code.includes(k)) return map[k];
@@ -170,11 +179,41 @@ function startWatching() {
   unwatch.push(api.watchGroups(uid, (g) => { S.groups = g; render(); }));
   unwatch.push(api.watchPlans(uid, (p) => { S.plans = p; S.plansLoaded = true; render(); },
     (e) => toast(friendlyError(e))));
+  // Once per device: tidy up things I posted before past events were split off.
+  const flag = `nice-upgraded-4-${uid}`;
+  if (!readLocal(flag)) api.upgradeMyPlans(uid).then(() => writeLocal(flag, "1")).catch(() => { /* next time */ });
 }
 function stopWatching() {
   unwatch.forEach((f) => { try { f(); } catch (e) { /* ignore */ } });
   unwatch = [];
+  closeAlbum();
+  S.past = null;
   S.plans = []; S.plansLoaded = false; S.members = {}; S.groups = [];
+}
+
+// Past events are only fetched when someone asks for them.
+async function loadPast() {
+  const past = (S.past ||= { open: false, loading: false, items: new Map(), next: undefined });
+  if (past.loading || past.next === null) return;
+  past.loading = true; render();
+  try {
+    const { plans, next } = await api.loadPastPlans(S.user.uid, past.next);
+    plans.forEach((p) => past.items.set(p.id, p));
+    past.next = next;
+  } catch (e) { toast(friendlyError(e)); }
+  past.loading = false;
+  render();
+}
+// Loaded past events, plus any that ended while the app was open. Newest first.
+function pastPlans() {
+  const all = new Map(S.past ? S.past.items : []);
+  S.plans.filter((p) => p.status === "scheduled" && endOf(p) < Date.now()).forEach((p) => all.set(p.id, p));
+  return [...all.values()].sort((a, b) => b.startAt - a.startAt);
+}
+const findPlan = (id) => S.plans.find((p) => p.id === id) || S.past?.items.get(id);
+function morePastButton() {
+  if (S.past?.loading) return `<p class="hint more">Loading…</p>`;
+  return S.past?.next === null ? "" : `<button class="small-btn more" data-action="more-past">See more</button>`;
 }
 
 // ── Rendering ───────────────────────────────────────────────
@@ -260,7 +299,7 @@ function renderMain() {
       ${DEMO ? `<div class="demo-banner"><span>Demo mode: data stays on this device.</span>
         <button data-action="reset-demo">Reset</button></div>` : ""}
       ${installTip()}
-      ${S.tab === "ideas" ? ideasTab() : S.tab === "events" ? eventsTab() : placeholderTab()}
+      ${S.tab === "ideas" ? ideasTab() : S.tab === "events" ? eventsTab() : S.album ? albumView() : albumsTab()}
     </div>
     ${S.tab === "ideas" ? `<button class="fab" data-action="new-idea"><span>+</span> Post an idea</button>` : ""}
     ${S.tab === "events" ? `<button class="fab" data-action="new-event"><span>+</span> Post an event</button>` : ""}
@@ -349,17 +388,19 @@ function eventsTab() {
   const polls = S.plans.filter((p) => p.status === "polling");
   const sched = S.plans.filter((p) => p.status === "scheduled");
   const upcoming = sched.filter((p) => endOf(p) >= now).sort((a, b) => a.startAt - b.startAt);
-  const past = sched.filter((p) => endOf(p) < now).sort((a, b) => b.startAt - a.startAt);
   let html = `<div class="section-title"><h2>Events</h2><span></span></div>`;
   if (!S.plansLoaded) return html + `<p class="empty">Loading…</p>`;
-  if (!polls.length && !upcoming.length && !past.length) {
-    return html + `<div class="empty"><div class="big">📅</div><h2>Nothing scheduled yet</h2>
+  if (!polls.length && !upcoming.length) {
+    html += `<div class="empty"><div class="big">📅</div><h2>Nothing coming up</h2>
       <p>Already have a plan? Post it as an event. Ideas also show up here once a time is picked.</p></div>`;
   }
   if (polls.length) html += `<h3 class="subhead">Picking a time</h3>` + polls.map(pollCard).join("");
   if (upcoming.length) html += `<h3 class="subhead">Coming up</h3>` + upcoming.map(eventCard).join("");
-  if (past.length) html += `<h3 class="subhead">Past</h3>` + past.map(pastCard).join("");
-  return html;
+  if (!S.past?.open) return html + `<button class="small-btn more" data-action="show-past">See past events</button>`;
+  const past = pastPlans();
+  html += `<h3 class="subhead">Past</h3>` + past.map(pastCard).join("");
+  if (!past.length && !S.past.loading) html += `<p class="hint">No past events yet.</p>`;
+  return html + morePastButton();
 }
 
 function pollCard(p) {
@@ -429,6 +470,7 @@ function eventCard(p) {
           <button class="small-btn" data-action="ics" data-id="${esc(p.id)}">Apple / Outlook</button>
           <a class="small-btn" href="${esc(googleCalendarUrl(p))}" target="_blank" rel="noopener">Google Calendar</a>
         </div>` : ""}
+      ${PHOTOS_ON && p.startAt <= Date.now() ? `<button class="small-btn" style="margin-top:12px" data-action="open-album" data-id="${esc(p.id)}">📸 Photos</button>` : ""}
       <div class="owner-row">
         <span class="meta" style="margin:0">${audienceLabel(p)}</span>
         ${mine ? `<span class="owner-actions">${deleteButton(p, "Cancel event")}
@@ -442,14 +484,154 @@ function pastCard(p) {
     <article class="card past">
       <div class="card-head"><h3>${esc(p.title)}</h3><span class="when-chip muted">${fmtDay(p.startAt)}</span></div>
       <div class="meta">${p.interested.length} went${p.location ? ` · ${esc(p.location)}` : ""}</div>
-      <p class="hint" style="margin:8px 0 0">📸 Photo albums are coming soon.</p>
+      ${PHOTOS_ON ? `<button class="small-btn" style="margin-top:10px" data-action="open-album" data-id="${esc(p.id)}">📸 Photos</button>`
+        : `<p class="hint" style="margin:8px 0 0">📸 Photo albums are coming soon.</p>`}
     </article>`;
 }
 
-function placeholderTab() {
-  return `<div class="placeholder"><div class="big">📸</div><h2>Albums are coming soon</h2>
-    <p>After an event, it turns into a shared photo album for everyone who went.</p></div>`;
+// ── Albums tab ──────────────────────────────────────────────
+function albumsTab() {
+  if (!PHOTOS_ON) {
+    return `<div class="placeholder"><div class="big">📸</div><h2>Albums are coming soon</h2>
+      <p>After an event, it turns into a shared photo album for everyone who was invited.</p></div>`;
+  }
+  const now = Date.now();
+  const list = [...S.plans.filter((p) => p.status === "scheduled" && p.startAt <= now && endOf(p) >= now), ...pastPlans()];
+  let html = `<div class="section-title"><h2>Albums</h2><span></span></div>`;
+  if (!list.length && !S.past?.loading) {
+    html += `<div class="empty"><div class="big">📸</div><h2>No albums yet</h2>
+      <p>Once an event starts, it gets a shared photo album for everyone who was invited.</p></div>`;
+  }
+  html += list.map((p) => `
+    <button class="card album-row" data-action="open-album" data-id="${esc(p.id)}">
+      <span><b>${esc(p.title)}</b><small>${fmtDay(p.startAt)} · ${audienceLabel(p)}</small></span><span aria-hidden="true">›</span>
+    </button>`).join("");
+  return html + morePastButton();
 }
+
+function openAlbum(planId) {
+  closeAlbum();
+  S.tab = "albums";
+  S.album = { planId, max: 60, photos: [], loaded: false, stop: null };
+  watchAlbum();
+  render(); window.scrollTo(0, 0);
+}
+function watchAlbum() {
+  const album = S.album;
+  album.stop?.();
+  album.stop = api.watchPhotos(album.planId, album.max, (photos) => {
+    album.photos = photos; album.loaded = true; render();
+  }, (e) => { album.loaded = true; toast(friendlyError(e)); render(); });
+}
+function closeAlbum() {
+  S.album?.stop?.();
+  S.album = null;
+}
+function albumView() {
+  const { planId, photos, loaded, max } = S.album;
+  const p = findPlan(planId);
+  if (!p) return `<p class="empty">This event isn't available any more.</p>`;
+  const up = S.upload;
+  return `
+    <button class="link-btn" data-action="close-album">‹ All albums</button>
+    <div class="section-title"><h2>${esc(p.title)}</h2><span>${fmtDay(p.startAt)}</span></div>
+    <button class="btn" data-action="add-photos" ${up ? "disabled" : ""}>${up ? `Adding ${up.done + 1} of ${up.total}…` : "Add photos"}</button>
+    <p class="hint" style="margin:8px 0 16px">${audienceLabel(p)} can see and add photos. Copies are shrunk for sharing, so keep your originals.</p>
+    ${!loaded ? `<p class="empty">Loading…</p>` : photos.length
+      ? `<div class="photo-grid">${photos.map((x) => `<button data-action="view-photo" data-photo="${esc(x.id)}"
+          aria-label="Photo by ${esc(nameOf(x.by))}"><img src="${esc(x.thumb)}" alt=""></button>`).join("")}</div>
+        ${photos.length >= max ? `<button class="small-btn more" data-action="more-photos">See more</button>` : ""}`
+      : `<p class="empty">No photos yet. Add the first one!</p>`}`;
+}
+
+// Shrink a photo to phone-screen size. This also strips its location data.
+async function shrinkPhoto(original) {
+  const url = URL.createObjectURL(original);
+  try {
+    const img = new Image();
+    img.src = url;
+    try { await img.decode(); } catch (e) { throw Object.assign(new Error("photo-unreadable"), { code: "photo-unreadable" }); }
+    const draw = (maxSide) => {
+      const k = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
+      const c = document.createElement("canvas");
+      c.width = Math.max(1, Math.round(img.naturalWidth * k));
+      c.height = Math.max(1, Math.round(img.naturalHeight * k));
+      const ctx = c.getContext("2d");
+      ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, c.width, c.height);
+      ctx.drawImage(img, 0, 0, c.width, c.height);
+      return c;
+    };
+    const big = draw(1600), small = draw(320);
+    let file, thumb;
+    for (let q = 0.8; q > 0.2; q -= 0.15) {
+      file = await new Promise((r) => big.toBlob(r, "image/jpeg", q));
+      if (file.size < 700 * 1024) break;
+    }
+    for (let q = 0.65; q > 0.1; q -= 0.15) {
+      thumb = small.toDataURL("image/jpeg", q);
+      if (thumb.length < 38000) break;
+    }
+    return { file, thumb };
+  } finally { URL.revokeObjectURL(url); }
+}
+
+// Kept outside the page so a redraw can't lose the picker while it's open.
+const picker = document.createElement("input");
+picker.type = "file"; picker.accept = "image/*"; picker.multiple = true; picker.hidden = true;
+document.body.appendChild(picker);
+picker.addEventListener("change", async () => {
+  const files = [...picker.files];
+  picker.value = "";
+  if (!files.length || !S.album || S.upload) return;
+  const planId = S.album.planId;
+  let added = 0, problem = null;
+  S.upload = { planId, done: 0, total: files.length }; render();
+  for (const original of files) {
+    try { await api.addPhoto(S.user.uid, planId, await shrinkPhoto(original)); added++; }
+    catch (e) {
+      problem = e;
+      if (e.code !== "photo-unreadable") break;   // a limit or connection problem will hit the rest too
+    }
+    S.upload.done = Math.min(S.upload.done + 1, files.length - 1); render();
+  }
+  S.upload = null; render();
+  if (problem) toast(`${added ? `Added ${added} of ${files.length}. ` : ""}${friendlyError(problem)}`);
+  else toast(added === 1 ? "Photo added 📸" : `${added} photos added 📸`);
+});
+
+// Full-screen photo
+const viewer = document.createElement("dialog");
+viewer.className = "viewer";
+document.body.appendChild(viewer);
+async function viewPhoto(id) {
+  const { planId, photos } = S.album;
+  const i = photos.findIndex((x) => x.id === id);
+  if (i < 0) return viewer.close();
+  const x = photos[i];
+  const canDelete = x.by === S.user.uid || findPlan(planId)?.createdBy === S.user.uid;
+  viewer.innerHTML = `
+    <div class="viewer-bar"><span>${x.by === S.user.uid ? "Added by you" : `Added by ${esc(nameOf(x.by))}`}</span>
+      ${canDelete ? `<button data-view="delete" data-photo="${esc(id)}">Delete</button>` : ""}
+      <button data-view="close" aria-label="Close">×</button></div>
+    <img src="${esc(x.thumb)}" alt="Photo by ${esc(nameOf(x.by))}">
+    <div class="viewer-nav">
+      <button data-view="go" data-photo="${esc(photos[i - 1]?.id)}" ${i ? "" : "disabled"} aria-label="Previous">‹</button>
+      <button data-view="go" data-photo="${esc(photos[i + 1]?.id)}" ${photos[i + 1] ? "" : "disabled"} aria-label="Next">›</button>
+    </div>`;
+  if (!viewer.open) viewer.showModal();
+  const img = viewer.querySelector("img");
+  try { img.src = x.fullUrl ||= await api.photoUrl(planId, id); } catch (e) { toast(friendlyError(e)); }
+}
+viewer.addEventListener("click", async (e) => {
+  const el = e.target.closest("[data-view]");
+  if (!el) return;
+  if (el.dataset.view === "close") return viewer.close();
+  if (el.dataset.view === "go") return viewPhoto(el.dataset.photo);
+  if (!el.dataset.sure) { el.dataset.sure = "1"; el.textContent = "Tap again to delete"; return; }
+  el.disabled = true;
+  try { await api.deletePhoto(S.album.planId, el.dataset.photo); viewer.close(); toast("Photo deleted"); }
+  catch (ex) { viewer.close(); toast(friendlyError(ex)); }
+});
 
 function installTip() {
   const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone;
@@ -780,7 +962,7 @@ $app.addEventListener("click", async (e) => {
   if (!el) return;
   const action = el.dataset.action;
   const id = el.dataset.id;
-  const p = id ? S.plans.find((x) => x.id === id) : null;
+  const p = id ? findPlan(id) : null;
   if (action !== "delete" && S.confirmDelete) { S.confirmDelete = null; render(); }
 
   switch (action) {
@@ -807,7 +989,22 @@ $app.addEventListener("click", async (e) => {
       planDraft = { planId: id, options: [blankOption()], location: "", durationMins: 120 };
       openSheet("plan");
       break;
-    case "tab": S.tab = el.dataset.tab; render(); window.scrollTo(0, 0); break;
+    case "tab":
+      closeAlbum();
+      S.tab = el.dataset.tab; render(); window.scrollTo(0, 0);
+      if (PHOTOS_ON && S.tab === "albums" && !S.past) loadPast();
+      break;
+    case "show-past":
+      S.past ||= { open: false, loading: false, items: new Map(), next: undefined };
+      S.past.open = true;
+      if (S.past.next === undefined) loadPast(); else render();
+      break;
+    case "more-past": loadPast(); break;
+    case "open-album": openAlbum(id); break;
+    case "close-album": closeAlbum(); render(); if (!S.past) loadPast(); break;
+    case "more-photos": S.album.max += 60; watchAlbum(); break;
+    case "add-photos": picker.click(); break;
+    case "view-photo": viewPhoto(el.dataset.photo); break;
     case "reset-demo": api.resetDemo(); toast("Demo data reset"); break;
     case "hide-tip": S.installTipHidden = true; writeLocal("nice-install-tip-hidden", "1"); render(); break;
     case "install":
@@ -838,7 +1035,7 @@ $app.addEventListener("click", async (e) => {
     case "lock": {
       const opt = p?.options.find((o) => o.id === el.dataset.opt);
       if (!opt) break;
-      try { await api.lockTime(id, opt.startAt); toast(`Locked in: ${fmtWhen(opt.startAt)} 📅`); }
+      try { await api.lockTime(id, opt.startAt, p.durationMins || 120); toast(`Locked in: ${fmtWhen(opt.startAt)} 📅`); }
       catch (ex) { toast(friendlyError(ex)); }
       break;
     }

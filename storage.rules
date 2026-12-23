@@ -1,0 +1,32 @@
+rules_version = '2';
+
+// This Is Nice Social Club — photo storage rules
+// Paste this whole file into Firebase console → Storage → Rules → Publish.
+//
+//  • Only club members who can see an event can open its photos.
+//  • A photo can only be uploaded by the person who added it to the album.
+//    firestore.rules checks membership and the limit of 50 a day first.
+//  • Photos are JPEGs under 1 MB (the app shrinks them before uploading).
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /photos/{planId}/{photoId} {
+      function plan() {
+        return firestore.get(/databases/(default)/documents/plans/$(planId)).data;
+      }
+      function photo() {
+        return firestore.get(/databases/(default)/documents/plans/$(planId)/photos/$(photoId)).data;
+      }
+      allow get: if request.auth != null
+        && firestore.exists(/databases/(default)/documents/members/$(request.auth.uid))
+        && (plan().audience == 'everyone' || request.auth.uid in plan().visibleTo);
+      allow create: if request.auth != null
+        && request.resource.size < 1024 * 1024
+        && request.resource.contentType == 'image/jpeg'
+        && photo().by == request.auth.uid
+        && request.time < photo().at + duration.value(30, 'm');
+      allow delete: if request.auth != null
+        && (photo().by == request.auth.uid || plan().createdBy == request.auth.uid);
+    }
+  }
+}

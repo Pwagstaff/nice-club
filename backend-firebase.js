@@ -12,8 +12,16 @@ const {
 const {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   doc, getDoc, setDoc, updateDoc, deleteDoc, addDoc, collection, query, where,
-  onSnapshot, serverTimestamp, arrayUnion, arrayRemove
+  onSnapshot, serverTimestamp, arrayUnion, arrayRemove, getDocs, orderBy, limit, startAfter,
+  runTransaction
 } = await import(`https://www.gstatic.com/firebasejs/${V}/firebase-firestore.js`);
+
+// Every plan has activeUntil, so past events don't have to be loaded until
+// someone asks for them: when it ends, or OPEN while it has no set time.
+const OPEN = 9000000000000000;
+const endsAt = (startAt, durationMins) => startAt + durationMins * 60000;
+const PAST_PAGE = 20;
+const DAILY_PHOTOS = 50;   // also enforced in firestore.rules
 
 export function createBackend(config) {
   const app = initializeApp(config);
@@ -29,6 +37,21 @@ export function createBackend(config) {
     const data = d.data({ serverTimestamps: "estimate" });
     return { id: d.id, ...data, createdAt: toMillis(data.createdAt) };
   };
+  const plansCol = collection(db, "plans");
+  // Ideas for everyone, plus ideas shared with me. Always asked as two questions.
+  const feeds = (uid) => [where("audience", "==", "everyone"), where("visibleTo", "array-contains", uid)];
+
+  // Photo files live in Firebase Storage, loaded only when an album needs it.
+  let storageKit;
+  const storage = () => (storageKit ||= import(`https://www.gstatic.com/firebasejs/${V}/firebase-storage.js`)
+    .then((m) => ({ ...m, st: m.getStorage(app) })));
+  const photoFile = (kit, planId, photoId) => kit.ref(kit.st, `photos/${planId}/${photoId}`);
+  async function deletePhoto(planId, photoId) {
+    const kit = await storage();
+    try { await kit.deleteObject(photoFile(kit, planId, photoId)); }
+    catch (e) { if (e.code !== "storage/object-not-found") throw e; }
+    await deleteDoc(doc(db, "plans", planId, "photos", photoId));
+  }
 
   return {
     isDemo: false,
@@ -87,25 +110,55 @@ export function createBackend(config) {
     },
 
     // ── Plans (idea → poll → scheduled event) ──
-    // Two listeners: ideas for everyone, plus ideas shared with me. Merged here.
+    // Only current ones: ideas, polls, and events that haven't ended.
     watchPlans(uid, cb, onError) {
-      const col = collection(db, "plans");
-      let a = [], b = [];
+      const now = Date.now();
+      const parts = [[], []], stops = [];
       const send = () => {
-        const byId = new Map();
-        [...a, ...b].forEach((p) => byId.set(p.id, p));
+        const byId = new Map(parts.flat().map((p) => [p.id, p]));
         cb([...byId.values()].sort((x, y) => y.createdAt - x.createdAt));
       };
-      const u1 = onSnapshot(query(col, where("audience", "==", "everyone")),
-        (s) => { a = s.docs.map(planFrom); send(); }, onError);
-      const u2 = onSnapshot(query(col, where("visibleTo", "array-contains", uid)),
-        (s) => { b = s.docs.map(planFrom); send(); }, onError);
-      return () => { u1(); u2(); };
+      feeds(uid).forEach((feed, i) => {
+        const listen = (q, onFail) => {
+          stops[i] = onSnapshot(q, (s) => { parts[i] = s.docs.map(planFrom); send(); }, onFail);
+        };
+        listen(query(plansCol, feed, where("activeUntil", ">=", now), orderBy("activeUntil", "desc")), (e) => {
+          // The index from SETUP.md isn't ready yet: load everything instead.
+          if (e.code === "failed-precondition") listen(query(plansCol, feed), onError);
+          else onError(e);
+        });
+      });
+      return () => stops.forEach((stop) => stop());
+    },
+    // Past events, newest first, a page at a time. Pass back "next" to get more.
+    async loadPastPlans(uid, next) {
+      const from = next || { before: Date.now(), last: [null, null], done: [false, false] };
+      const page = { before: from.before, last: [...from.last], done: [...from.done] };
+      const plans = new Map();
+      await Promise.all(feeds(uid).map(async (feed, i) => {
+        if (from.done[i]) return;
+        const s = await getDocs(query(plansCol, feed, where("activeUntil", "<", from.before),
+          orderBy("activeUntil", "desc"), ...(from.last[i] ? [startAfter(from.last[i])] : []), limit(PAST_PAGE)));
+        s.docs.forEach((d) => plans.set(d.id, planFrom(d)));
+        page.done[i] = s.size < PAST_PAGE;
+        if (s.size) page.last[i] = s.docs[s.size - 1];
+      }));
+      return { plans: [...plans.values()], next: page.done.every(Boolean) ? null : page };
+    },
+    // Posts made before activeUntil existed: fill it in on the ones I posted.
+    async upgradeMyPlans(uid) {
+      const s = await getDocs(query(plansCol, feeds(uid)[1]));
+      const old = s.docs.map(planFrom).filter((p) => p.createdBy === uid && !p.activeUntil);
+      for (const p of old) {
+        await updateDoc(doc(db, "plans", p.id), {
+          activeUntil: p.status === "scheduled" ? endsAt(p.startAt, p.durationMins) : OPEN
+        });
+      }
     },
     async createPlan(uid, { title, details, when, minPeople, audience, visibleTo }) {
       await addDoc(collection(db, "plans"), {
         title, details, when, minPeople, audience, visibleTo,
-        status: "idea",
+        status: "idea", activeUntil: OPEN,
         createdBy: uid,
         createdAt: serverTimestamp(),
         interested: [uid]
@@ -116,7 +169,7 @@ export function createBackend(config) {
       await addDoc(collection(db, "plans"), {
         title, details, startAt, durationMins, location, audience, visibleTo,
         when: "", minPeople: 2,
-        status: "scheduled",
+        status: "scheduled", activeUntil: endsAt(startAt, durationMins),
         createdBy: uid,
         createdAt: serverTimestamp(),
         interested: [uid]
@@ -124,7 +177,8 @@ export function createBackend(config) {
     },
     // dropped: people who were going but are no longer invited.
     async editEvent(planId, { title, details, startAt, durationMins, location, audience, visibleTo }, dropped) {
-      const data = { title, details, startAt, durationMins, location, audience, visibleTo };
+      const data = { title, details, startAt, durationMins, location, audience, visibleTo,
+        activeUntil: endsAt(startAt, durationMins) };
       if (dropped.length) data.interested = arrayRemove(...dropped);
       await updateDoc(doc(db, "plans", planId), data);
     },
@@ -135,18 +189,58 @@ export function createBackend(config) {
     },
     async planIt(planId, { options, location, durationMins }) {
       const data = options.length === 1
-        ? { status: "scheduled", startAt: options[0].startAt, options: [], votes: {}, location, durationMins }
-        : { status: "polling", options, votes: {}, location, durationMins };
+        ? { status: "scheduled", startAt: options[0].startAt, options: [], votes: {}, location, durationMins,
+            activeUntil: endsAt(options[0].startAt, durationMins) }
+        : { status: "polling", options, votes: {}, location, durationMins, activeUntil: OPEN };
       await updateDoc(doc(db, "plans", planId), data);
     },
     async vote(uid, planId, optionIds) {
       await updateDoc(doc(db, "plans", planId), { [`votes.${uid}`]: optionIds });
     },
-    async lockTime(planId, startAt) {
-      await updateDoc(doc(db, "plans", planId), { status: "scheduled", startAt });
+    async lockTime(planId, startAt, durationMins) {
+      await updateDoc(doc(db, "plans", planId), {
+        status: "scheduled", startAt, durationMins, activeUntil: endsAt(startAt, durationMins)
+      });
     },
     async deletePlan(planId) {
+      const photos = await getDocs(collection(db, "plans", planId, "photos"));
+      for (const d of photos.docs) await deletePhoto(planId, d.id);
       await deleteDoc(doc(db, "plans", planId));
-    }
+    },
+
+    // ── Photo albums ──
+    watchPhotos(planId, max, cb, onError) {
+      return onSnapshot(query(collection(db, "plans", planId, "photos"), orderBy("at", "desc"), limit(max)),
+        (s) => cb(s.docs.map((d) => ({ id: d.id, ...d.data({ serverTimestamps: "estimate" }) }))), onError);
+    },
+    // file: a JPEG already shrunk by the app. thumb: a small preview (data URL).
+    async addPhoto(uid, planId, { file, thumb }) {
+      const photoRef = doc(collection(db, "plans", planId, "photos"));
+      const counterRef = doc(db, "uploads", uid);
+      await runTransaction(db, async (t) => {
+        const snap = await t.get(counterRef);
+        const c = snap.exists() ? snap.data() : null;
+        const fresh = !c || Date.now() - c.start.toMillis() >= 24 * 3600 * 1000;
+        if (!fresh && c.count >= DAILY_PHOTOS) throw Object.assign(new Error("photo-limit"), { code: "photo-limit" });
+        t.set(counterRef, {
+          start: fresh ? serverTimestamp() : c.start, count: fresh ? 1 : c.count + 1,
+          lastId: photoRef.id, lastAt: serverTimestamp()
+        });
+        t.set(photoRef, { by: uid, at: serverTimestamp(), thumb });
+      });
+      try {
+        const kit = await storage();
+        await kit.uploadBytes(photoFile(kit, planId, photoRef.id), file,
+          { contentType: "image/jpeg", cacheControl: "private, max-age=31536000" });
+      } catch (e) {
+        await deleteDoc(photoRef).catch(() => {});
+        throw e;
+      }
+    },
+    async photoUrl(planId, photoId) {
+      const kit = await storage();
+      return kit.getDownloadURL(photoFile(kit, planId, photoId));
+    },
+    deletePhoto
   };
 }

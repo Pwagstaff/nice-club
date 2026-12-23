@@ -283,3 +283,21 @@ dialog.sheet[open] { animation: up .22s ease-out; }
   background: var(--ink); color: var(--bg); padding: 10px 16px; border-radius: 12px; font-size: 14px;
   z-index: 50; max-width: calc(100% - 32px); box-shadow: var(--shadow);
 }
+
+/* ── Past events and photo albums ─────── */
+.more { display: block; margin: 18px auto 0; text-align: center; }
+.album-row { width: 100%; display: flex; justify-content: space-between; align-items: center; text-align: left; color: var(--ink); }
+.album-row b, .album-row small { display: block; }
+.album-row small { color: var(--muted); margin-top: 3px; }
+.photo-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+.photo-grid button { padding: 0; border: 0; background: var(--line); aspect-ratio: 1; border-radius: 8px; overflow: hidden; }
+.photo-grid img { width: 100%; height: 100%; object-fit: cover; display: block; }
+dialog.viewer { border: 0; padding: 0; width: 100vw; height: 100dvh; max-width: none; max-height: none; background: #000; color: #fff; }
+dialog.viewer[open] { display: flex; flex-direction: column; }
+.viewer img { flex: 1; min-height: 0; width: 100%; object-fit: contain; }
+.viewer button { background: none; border: 0; color: #fff; padding: 10px 14px; }
+.viewer button:disabled { opacity: .3; }
+.viewer-bar { display: flex; align-items: center; padding: calc(8px + var(--safe-t)) 6px 8px 16px; font-size: 14px; }
+.viewer-bar span { flex: 1; }
+.viewer-bar [data-view="close"], .viewer-nav button { font-size: 30px; line-height: 1; }
+.viewer-nav { display: flex; justify-content: space-between; padding: 4px 10px calc(10px + var(--safe-b)); }

@@ -61,6 +61,10 @@ Your project starts on the **Spark (free) plan**. Leave it there for now.
    - Add one field: name **`code`**, type **string**, value: your secret code (for example `sunshine-2027`).
    - Click **Save**.
 
+6. Open the **Indexes** tab and add two composite indexes on the collection `plans` (scope: Collection). They let the app skip past events until someone asks for them.
+   - `audience` Ascending, `activeUntil` Descending
+   - `visibleTo` Arrays, `activeUntil` Descending
+
 ---
 
 ## Step 6 — Join your own club
@@ -86,6 +90,17 @@ https://YOUR-GITHUB-USERNAME.github.io/nice-club/?invite=YOUR-CODE
 
 ---
 
+## Step 8 — Photo albums (needs the Blaze plan and a card)
+
+1. In Firebase, upgrade the project to **Blaze** and set a budget alert (for example $5). An alert warns you; it doesn't stop charges.
+2. Go to **Build → Storage → Get started**. Choose location **`us-west1`** and **production mode**.
+3. Open the **Rules** tab, paste in the whole contents of **`storage.rules`**, and click **Publish**. If Firebase asks to let Storage rules read Firestore, allow it.
+4. In `app.js`, change `PHOTOS_ON = DEMO || false` to `PHOTOS_ON = true`.
+
+Limits built in: members only, 50 photos per person in 24 hours, under 1 MB each (the app shrinks them first).
+
+---
+
 ## Everyday tasks
 
 | To… | Do this |
@@ -105,4 +120,4 @@ https://YOUR-GITHUB-USERNAME.github.io/nice-club/?invite=YOUR-CODE
 ## About costs
 
 - **Today: $0, no card.** The Spark plan allows 50,000 database reads and 20,000 writes **per day**. A group of 40 friends will use a tiny fraction of that.
-- **Later, for photo albums:** since February 2026, Firebase file storage requires the pay-as-you-go **Blaze** plan, which means adding a card. A friend group's photos should fit inside the free allowance (5 GB stored), so the bill would normally be $0. You'd also set a budget alert. We'll decide together before setting anything up. There are card-free alternatives too.
+- **Photo albums:** these need the pay-as-you-go **Blaze** plan. The free allowance (5 GB stored, in `us-west1`) holds roughly 12,000 shrunken photos, so the bill should normally be $0.
