@@ -270,7 +270,7 @@ async function turnOnPush() {
     return false;
   }
   if (!DEMO && (await Notification.requestPermission()) !== "granted") {
-    toast("Notifications are blocked for Nice Club. You can allow them in your phone's settings.");
+    toast("Notifications are blocked for This Is Nice. You can allow them in your phone's settings.");
     return false;
   }
   S.pushBusy = true; render();
@@ -853,10 +853,10 @@ function installTip() {
   if ((isInstalled() || S.installTipHidden) && !PREVIEW_GUIDE) return "";
   const go = (action, label) => `<button class="link-btn" style="color:var(--accent);font-weight:700" data-action="${action}">${label}</button>`;
   const msg = IOS
-    ? `Add Nice Club to your home screen. ${go("install-guide", "Show me how")}`
+    ? `Add <b>This Is Nice</b> to your home screen. ${go("install-guide", "Show me how")}`
     : S.installPrompt
-      ? `Add Nice Club to your home screen. ${go("install", "Install")}`
-      : `Add Nice Club to your home screen: open the browser menu <b>⋮</b>, then <b>Add to Home screen</b> or <b>Install app</b>.`;
+      ? `Add <b>This Is Nice</b> to your home screen. ${go("install", "Install")}`
+      : `Add <b>This Is Nice</b> to your home screen: open the browser menu <b>⋮</b>, then <b>Add to Home screen</b> or <b>Install app</b>.`;
   return `<div class="install-tip"><span>📲</span><p>${msg}</p>
     <button data-action="hide-tip" aria-label="Dismiss">×</button></div>`;
 }
@@ -1160,12 +1160,12 @@ function renderInstallSheet() {
     steps.push([SAFARI >= 26 ? `Tap <b>View More</b>, then <b>Add to Home Screen</b>.` : `Scroll down and tap <b>Add to Home Screen</b>.`,
       row("Add to Home Screen", PLUS_ICON)]);
     steps.push([`${SAFARI >= 26 ? `Leave <b>Open as Web App</b> on, then tap` : "Tap"} <b>Add</b>.`,
-      `<div class="pic"><div class="pic-row"><img src="icons/apple-touch-icon.png" alt="" width="36" height="36"><span>Nice Club</span><b class="tap pic-add">Add</b></div></div>`]);
-    steps.push([`Open Nice Club from its new icon. You may need to sign in once more, with the same account.`, ""]);
+      `<div class="pic"><div class="pic-row"><img src="icons/apple-touch-icon.png" alt="" width="36" height="36"><span>This Is Nice</span><b class="tap pic-add">Add</b></div></div>`]);
+    steps.push([`Open <b>This Is Nice</b> from its new icon. You may need to sign in once more, with the same account.`, ""]);
   }
   sheet.innerHTML = `
     <div class="sheet-body">
-      ${sheetHead("Put Nice Club on your phone")}
+      ${sheetHead("Put This Is Nice on your phone")}
       <p class="hint" style="margin:-8px 0 6px">It takes about a minute, and then it opens like any other app.</p>
       <ol class="guide">${steps.map(([text, pic]) => `<li><div><p>${text}</p>${pic}</div></li>`).join("")}</ol>
       <button type="button" class="btn secondary" data-sheet="close">Close</button>
