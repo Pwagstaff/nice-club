@@ -137,6 +137,9 @@ function meFirst(uids) {
   const me = S.user.uid;
   return uids.includes(me) ? [me, ...uids.filter((u) => u !== me)] : uids;
 }
+// Who a post is for. "Everyone" is written out as everyone in the club right now.
+const visibleFor = (d, old) => (d.audience === "people" ? [S.user.uid, ...d.picked]
+  : old?.audience === "everyone" ? old.visibleTo : [...new Set([S.user.uid, ...Object.keys(S.members)])]);
 const otherMembers = () => Object.values(S.members)
   .filter((m) => m.uid !== S.user.uid)
   .sort((a, b) => a.name.localeCompare(b.name));
@@ -1109,7 +1112,7 @@ async function sendPost(btn) {
   if (d.audience === "people" && !d.picked.size) return sheetError("Pick at least one person, or choose Everyone.");
   const post = {
     title, details: d.details.trim(), location: d.location.trim(), pic: picName(d),
-    audience: d.audience, visibleTo: d.audience === "people" ? [uid, ...d.picked] : [uid]
+    audience: d.audience, visibleTo: visibleFor(d)
   };
   let send, tab = "events", done;
   if (vote) {
@@ -1865,7 +1868,7 @@ sheet.addEventListener("submit", async (e) => {
     if (!text) return sheetError("Write something first.");
     btn.disabled = true;
     try {
-      await api.addWallPost(uid, { text, audience: "everyone", visibleTo: [uid] });
+      await api.addWallPost(uid, { text, audience: "everyone", visibleTo: visibleFor({ audience: "everyone" }) });
       wallDraft = "";
       sheet.close(); window.scrollTo(0, 0);
       toast("Posted");
@@ -1899,7 +1902,7 @@ sheet.addEventListener("submit", async (e) => {
     if (!sameTime && startAt < Date.now()) return sheetError("That time is in the past.");
     const data = {
       title, details: d.details.trim(), startAt, durationMins: d.durationMins, location: d.location.trim(), pic: picName(d),
-      audience: d.audience, visibleTo: d.audience === "people" ? [uid, ...d.picked] : [uid]
+      audience: d.audience, visibleTo: visibleFor(d, S.plans.find((x) => x.id === d.planId))
     };
     if (d.repeat !== "none" || d.originalRepeat !== "none") data.repeat = d.repeat;
     btn.disabled = true;

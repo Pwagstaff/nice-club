@@ -56,6 +56,8 @@ export function createBackend(config, pushKey) {
   }
   // Ideas for everyone, plus ideas shared with me. Always asked as two questions.
   const feeds = (uid) => [where("audience", "==", "everyone"), where("visibleTo", "array-contains", uid)];
+  // Version 13's rules only answer the second one, which by then has everything.
+  const retired = (i, e) => i === 0 && e.code === "permission-denied";
 
   // Photo files live in Firebase Storage, loaded only when an album needs it.
   let storageKit;
@@ -220,6 +222,7 @@ export function createBackend(config, pushKey) {
         listen(query(plansCol, feed, where("activeUntil", ">=", now), orderBy("activeUntil", "desc")), (e) => {
           // The index from SETUP.md isn't ready yet: load everything instead.
           if (e.code === "failed-precondition") listen(query(plansCol, feed), onError);
+          else if (retired(i, e)) { parts[i] = []; send(); }
           else onError(e);
         });
       });
@@ -233,7 +236,10 @@ export function createBackend(config, pushKey) {
       await Promise.all(feeds(uid).map(async (feed, i) => {
         if (from.done[i]) return;
         const s = await getDocs(query(plansCol, feed, where("activeUntil", "<", from.before),
-          orderBy("activeUntil", "desc"), ...(from.last[i] ? [startAfter(from.last[i])] : []), limit(PAST_PAGE)));
+          orderBy("activeUntil", "desc"), ...(from.last[i] ? [startAfter(from.last[i])] : []), limit(PAST_PAGE))).catch((e) => {
+          if (retired(i, e)) return { docs: [], size: 0 };
+          throw e;
+        });
         s.docs.forEach((d) => plans.set(d.id, planFrom(d)));
         page.done[i] = s.size < PAST_PAGE;
         if (s.size) page.last[i] = s.docs[s.size - 1];
@@ -377,6 +383,7 @@ export function createBackend(config, pushKey) {
         listen(query(wallCol, feed, orderBy("at", "desc"), limit(max)), (e) => {
           // The index isn't ready yet: load everything instead.
           if (e.code === "failed-precondition") listen(query(wallCol, feed), onError);
+          else if (retired(i, e)) { parts[i] = []; send(); }
           else onError(e);
         });
       });
