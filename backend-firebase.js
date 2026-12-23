@@ -20,7 +20,9 @@ const {
 // loaded until someone asks for them: when an event ends, when an idea's time
 // is over (worked out in app.js), or OPEN while a time is being picked.
 const OPEN = 9000000000000000;
-const endsAt = (startAt, durationMins) => startAt + durationMins * 60000;
+// A repeating event stays current until its poster ends the series.
+const isSeries = (repeat) => !!repeat && repeat !== "none";
+const endsAt = (startAt, durationMins, repeat) => (isSeries(repeat) ? OPEN : startAt + durationMins * 60000);
 const PAST_PAGE = 20;
 const DAILY_PHOTOS = 50;   // also enforced in firestore.rules
 
@@ -158,15 +160,15 @@ export function createBackend(config, pushKey) {
         && (!p.activeUntil || (p.status === "idea" && p.activeUntil === OPEN)));
       for (const p of old) {
         await updateDoc(doc(db, "plans", p.id), {
-          activeUntil: p.status === "scheduled" ? endsAt(p.startAt, p.durationMins)
+          activeUntil: p.status === "scheduled" ? endsAt(p.startAt, p.durationMins, p.repeat)
             : p.status === "idea" ? ideaEnd(p) : OPEN
         });
       }
     },
-    async createPlan(uid, { title, details, when, activeUntil, minPeople, audience, visibleTo }) {
+    async createPlan(uid, { title, details, when, activeUntil, minPeople, audience, visibleTo, repeat }) {
       await addDoc(collection(db, "plans"), {
         title, details, when, minPeople, audience, visibleTo,
-        status: "idea", activeUntil,
+        status: "idea", activeUntil, ...(isSeries(repeat) ? { repeat } : {}),
         createdBy: uid,
         createdAt: serverTimestamp(),
         interested: [uid]
@@ -177,20 +179,20 @@ export function createBackend(config, pushKey) {
       await updateDoc(doc(db, "plans", planId), { when, activeUntil });
     },
     // An event posted directly, without starting as an idea.
-    async createEvent(uid, { title, details, startAt, durationMins, location, audience, visibleTo }) {
+    async createEvent(uid, { title, details, startAt, durationMins, location, audience, visibleTo, repeat }) {
       await addDoc(collection(db, "plans"), {
         title, details, startAt, durationMins, location, audience, visibleTo,
         when: "", minPeople: 2,
-        status: "scheduled", activeUntil: endsAt(startAt, durationMins),
+        status: "scheduled", activeUntil: endsAt(startAt, durationMins, repeat), ...(isSeries(repeat) ? { repeat } : {}),
         createdBy: uid,
         createdAt: serverTimestamp(),
         interested: [uid]
       });
     },
     // dropped: people who were going but are no longer invited.
-    async editEvent(planId, { title, details, startAt, durationMins, location, audience, visibleTo }, dropped) {
+    async editEvent(planId, { title, details, startAt, durationMins, location, audience, visibleTo, repeat }, dropped) {
       const data = { title, details, startAt, durationMins, location, audience, visibleTo,
-        activeUntil: endsAt(startAt, durationMins) };
+        activeUntil: endsAt(startAt, durationMins, repeat), ...(repeat ? { repeat } : {}) };
       if (dropped.length) data.interested = arrayRemove(...dropped);
       await updateDoc(doc(db, "plans", planId), data);
     },
@@ -201,20 +203,33 @@ export function createBackend(config, pushKey) {
         declined: answer === "declined" ? arrayUnion(uid) : arrayRemove(uid)
       });
     },
-    async planIt(planId, { options, location, durationMins }) {
+    async planIt(planId, { options, location, durationMins, repeat }) {
       const data = options.length === 1
         ? { status: "scheduled", startAt: options[0].startAt, options: [], votes: {}, location, durationMins,
-            activeUntil: endsAt(options[0].startAt, durationMins) }
+            activeUntil: endsAt(options[0].startAt, durationMins, repeat) }
         : { status: "polling", options, votes: {}, location, durationMins, activeUntil: OPEN };
       await updateDoc(doc(db, "plans", planId), data);
     },
     async vote(uid, planId, optionIds) {
       await updateDoc(doc(db, "plans", planId), { [`votes.${uid}`]: optionIds });
     },
-    async lockTime(planId, startAt, durationMins) {
+    async lockTime(planId, startAt, durationMins, repeat) {
       await updateDoc(doc(db, "plans", planId), {
-        status: "scheduled", startAt, durationMins, activeUntil: endsAt(startAt, durationMins)
+        status: "scheduled", startAt, durationMins, activeUntil: endsAt(startAt, durationMins, repeat)
       });
+    },
+    // ── Repeating events ──
+    // dates: every date of this series I'm skipping (start times).
+    async setSkips(uid, planId, dates) {
+      await updateDoc(doc(db, "plans", planId), { [`skips.${uid}`]: dates });
+    },
+    // The poster cancels single dates, or ends the series now and keeps its past.
+    async cancelDates(planId, skipDates) {
+      await updateDoc(doc(db, "plans", planId), { skipDates });
+    },
+    async endSeries(planId) {
+      const now = Date.now();
+      await updateDoc(doc(db, "plans", planId), { until: now, activeUntil: now });
     },
     async deletePlan(planId) {
       const photos = await getDocs(collection(db, "plans", planId, "photos"));

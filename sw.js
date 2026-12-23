@@ -2,10 +2,10 @@
 // Strategy: always try the network first (so updates show up right away),
 // and fall back to the saved copy when offline.
 // If you ever change file names, bump this version number.
-const CACHE = "nice-club-v7";
+const CACHE = "nice-club-v8";
 const SHELL = [
   "./", "index.html", "styles.css", "app.js", "firebase-config.js",
-  "backend-firebase.js", "backend-demo.js", "manifest.webmanifest",
+  "backend-firebase.js", "functions/repeat.js", "backend-demo.js", "manifest.webmanifest",
   "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png"
 ];
 

@@ -5,6 +5,7 @@
 // and "Add to calendar" for iPhone and Google Calendar.
 
 import { firebaseConfig, pushKey } from "./firebase-config.js";
+import { ZONE, repeats, upcoming, nextDate, lastDate, isCancelled, repeatLabel, repeatRule, wallStamp } from "./functions/repeat.js";
 
 const DEMO = !firebaseConfig.apiKey || firebaseConfig.apiKey.startsWith("PASTE");
 const { createBackend } = DEMO
@@ -15,7 +16,7 @@ const api = createBackend(firebaseConfig, pushKey);
 const PHOTOS_ON = DEMO || false;
 
 // ── App state ───────────────────────────────────────────────
-const freshDraft = () => ({ title: "", details: "", when: "This month", dated: false, date: "", time: "", minPeople: 3, audience: "everyone", picked: new Set() });
+const freshDraft = () => ({ title: "", details: "", when: "This month", dated: false, date: "", time: "", repeat: "none", minPeople: 3, audience: "everyone", picked: new Set() });
 const S = {
   user: undefined,       // signed-in account (undefined = still checking)
   member: null,          // this person's club membership (undefined = still checking)
@@ -44,6 +45,7 @@ let unwatch = [];
 
 const $app = document.getElementById("app");
 const WHEN_OPTIONS = ["This week", "This weekend", "This month", "Sometime"];
+const REPEAT_OPTIONS = [["none", "Just once"], ["weekly", "Every week"], ["biweekly", "Every 2 weeks"], ["monthly", "Every month"]];
 const LENGTHS = [[60, "1 hour"], [120, "2 hours"], [180, "3 hours"], [240, "4 hours"], [480, "All day-ish"]];
 
 // ── Small helpers ───────────────────────────────────────────
@@ -161,6 +163,17 @@ function friendlyError(e) {
 }
 
 // ── Calendar links ──────────────────────────────────────────
+// A repeating event is one post. For the rest of the app its startAt is the next
+// date (or the last one, once the series has ended); firstAt keeps the first.
+function withNextDate(p) {
+  if (p.status !== "scheduled" || !repeats(p)) return p;
+  const series = { ...p, firstAt: p.firstAt ?? p.startAt };
+  return { ...series, startAt: nextDate(series, Date.now()) ?? lastDate(series) };
+}
+const skips = (p, uid) => (p.skips?.[uid] || []).includes(p.startAt);
+const goingNext = (p) => p.interested.filter((u) => !skips(p, u));
+const started = (p) => (p.firstAt ?? p.startAt) <= Date.now();
+const repeatChip = (p) => (repeats(p) ? `<div class="repeat-note">🔁 ${repeatLabel(p)}</div>` : "");
 function endOf(p) { return p.startAt + (p.durationMins || 120) * 60000; }
 function utcStamp(ms) { return new Date(ms).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, ""); }
 function icsText(s) { return String(s || "").replace(/\\/g, "\\\\").replace(/\n/g, "\\n").replace(/[,;]/g, (c) => "\\" + c); }
@@ -173,6 +186,11 @@ function googleCalendarUrl(p) {
     details: `${p.details ? p.details + "\n\n" : ""}From This Is Nice Social Club`,
     location: p.location || ""
   });
+  if (repeats(p)) {
+    params.set("dates", `${wallStamp(p.startAt)}/${wallStamp(endOf(p))}`);
+    params.set("ctz", ZONE);
+    params.set("recur", `RRULE:${repeatRule(p)}`);
+  }
   return `https://calendar.google.com/calendar/render?${params}`;
 }
 function downloadIcs(p) {
@@ -181,8 +199,12 @@ function downloadIcs(p) {
     "BEGIN:VEVENT",
     `UID:${p.id}@this-is-nice-social-club`,
     `DTSTAMP:${utcStamp(Date.now())}`,
-    `DTSTART:${utcStamp(p.startAt)}`,
-    `DTEND:${utcStamp(endOf(p))}`,
+    ...(repeats(p) ? [
+      `DTSTART;TZID=${ZONE}:${wallStamp(p.startAt)}`,
+      `DTEND;TZID=${ZONE}:${wallStamp(endOf(p))}`,
+      `RRULE:${repeatRule(p)}`,
+      ...(p.skipDates || []).filter((at) => at > p.startAt).map((at) => `EXDATE;TZID=${ZONE}:${wallStamp(at)}`)
+    ] : [`DTSTART:${utcStamp(p.startAt)}`, `DTEND:${utcStamp(endOf(p))}`]),
     `SUMMARY:${icsText(p.title)}`,
     p.location ? `LOCATION:${icsText(p.location)}` : "",
     `DESCRIPTION:${icsText((p.details ? p.details + "\n\n" : "") + "From This Is Nice Social Club")}`,
@@ -218,7 +240,7 @@ function startWatching() {
   const uid = S.user.uid;
   unwatch.push(api.watchMembers((m) => { S.members = m; render(); }));
   unwatch.push(api.watchGroups(uid, (g) => { S.groups = g; render(); }));
-  unwatch.push(api.watchPlans(uid, (p) => { S.plans = p; S.plansLoaded = true; render(); },
+  unwatch.push(api.watchPlans(uid, (p) => { S.plans = p.map(withNextDate); S.plansLoaded = true; render(); },
     (e) => toast(friendlyError(e))));
   if (NOTIFY_ON) unwatch.push(api.watchReminders(uid, (r) => { S.reminders = r; render(); }));
   refreshPush();
@@ -284,6 +306,7 @@ async function openLinked() {
   let p;
   try { p = await api.getPlan(id); } catch (e) { return toast(friendlyError(e)); }
   if (!p) return toast("That one isn't available any more.");
+  p = withNextDate(p);
   closeAlbum();
   S.past ||= newPast();
   if (p.status === "idea") {
@@ -322,7 +345,7 @@ async function loadPast(kind) {
     let found = false;
     while (!found && past.next !== null) {
       const { plans, next } = await api.loadPastPlans(S.user.uid, past.next);
-      plans.forEach((p) => past.items.set(p.id, p));
+      plans.forEach((p) => past.items.set(p.id, withNextDate(p)));
       found = plans.some((p) => p.status === kind);
       past.next = next;
     }
@@ -496,6 +519,7 @@ function ideaCard(p) {
         <h3>${esc(p.title)}</h3>
         ${whenChip(p)}
       </div>
+      ${repeats(p) ? `<div class="repeat-note">🔁 ${repeatLabel(p)}. Say you're in if you can come regularly.</div>` : ""}
       ${p.details ? `<p class="details">${esc(p.details)}</p>` : ""}
       <div class="meta">Posted by ${mine ? "you" : esc(nameOf(p.createdBy))} · ${timeAgo(p.createdAt)} · ${audienceLabel(p)}</div>
       <div class="progress">
@@ -522,7 +546,7 @@ function ideaCard(p) {
 // Faces plus a short summary. Tapping it lists everyone.
 function peopleButton(p, text) {
   return `<button class="faces" data-action="who" data-id="${esc(p.id)}">
-    ${meFirst(p.interested).slice(0, 5).map((u) => face(u)).join("")}<span class="names">${esc(text)} ›</span></button>`;
+    ${meFirst(goingNext(p)).slice(0, 5).map((u) => face(u)).join("")}<span class="names">${esc(text)} ›</span></button>`;
 }
 function inButton(p, label) {
   const isIn = p.interested.includes(S.user.uid);
@@ -606,6 +630,7 @@ function pollCard(p) {
     <article class="card" data-plan="${esc(p.id)}">
       <div class="card-head"><h3>${esc(p.title)}</h3><span class="when-chip">Poll</span></div>
       <div class="meta">${p.location ? `📍 ${esc(p.location)} · ` : ""}${mine ? "You're" : esc(nameOf(p.createdBy)) + " is"} picking a time · ${audienceLabel(p)}</div>
+      ${repeats(p) ? `<div class="repeat-note">🔁 ${repeatLabel(p)}, starting with one of these</div>` : ""}
       <p class="hint" style="margin:12px 0 8px">${isIn
         ? "Tap every time that works for you."
         : "Tap “I'm in” to vote on times."} ${voters.length} of ${p.interested.length} have voted.</p>
@@ -634,22 +659,26 @@ function eventCard(p) {
           ${p.location ? `<div class="meta" style="margin-top:2px">📍 ${esc(p.location)}</div>` : ""}
         </div>
       </div>
+      ${repeats(p) ? `<div class="repeat-row">${repeatChip(p)}<button class="link-btn" data-action="dates" data-id="${esc(p.id)}">See all dates</button></div>` : ""}
       ${p.details ? `<p class="details">${esc(p.details)}</p>` : ""}
       <div class="card-foot">
-        ${peopleButton(p, `${p.interested.length} going${notGoingText(p)}`)}
+        ${peopleButton(p, `${goingNext(p).length} going${repeats(p) ? " next time" : ""}${notGoingText(p)}`)}
       </div>
       ${answerButtons(p, "I'm going")}
+      ${repeats(p) && going ? `<p class="hint skip-line">${skips(p, uid) ? `You're skipping ${fmtDay(p.startAt)}.` : `Can't make ${fmtDay(p.startAt)}?`}
+        <button class="link-btn" data-action="skip-next" data-id="${esc(p.id)}">${skips(p, uid) ? "I can come after all" : "Skip just this one"}</button></p>` : ""}
       ${going ? `<div class="cal-row">
           <span>Add to calendar:</span>
           <button class="small-btn" data-action="ics" data-id="${esc(p.id)}">Apple / Outlook</button>
           <a class="small-btn" href="${esc(googleCalendarUrl(p))}" target="_blank" rel="noopener">Google Calendar</a>
-          ${NOTIFY_ON && p.startAt - Date.now() > 24 * 3600 * 1000 ? `<button class="small-btn ${S.reminders.has(p.id) ? "on" : ""}" data-action="remind" data-id="${esc(p.id)}"
+          ${NOTIFY_ON && (repeats(p) || p.startAt - Date.now() > 24 * 3600 * 1000) ? `<button class="small-btn ${S.reminders.has(p.id) ? "on" : ""}" data-action="remind" data-id="${esc(p.id)}"
             aria-pressed="${S.reminders.has(p.id)}">${S.reminders.has(p.id) ? "✓ Reminder set" : "🔔 Remind me"}</button>` : ""}
         </div>` : ""}
-      ${PHOTOS_ON && p.startAt <= Date.now() ? `<button class="small-btn" style="margin-top:12px" data-action="open-album" data-id="${esc(p.id)}">📸 Photos</button>` : ""}
+      ${PHOTOS_ON && started(p) ? `<button class="small-btn" style="margin-top:12px" data-action="open-album" data-id="${esc(p.id)}">📸 Photos</button>` : ""}
       <div class="owner-row">
         <span class="meta" style="margin:0">${audienceLabel(p)}</span>
-        ${mine ? `<span class="owner-actions">${deleteButton(p, "Cancel event")}
+        ${mine ? `<span class="owner-actions">${repeats(p)
+          ? `<button class="link-btn" data-action="dates" data-id="${esc(p.id)}">Cancel…</button>` : deleteButton(p, "Cancel event")}
           <button class="small-btn" data-action="edit-event" data-id="${esc(p.id)}">✏️ Edit</button></span>` : ""}
       </div>
     </article>`;
@@ -673,7 +702,7 @@ function albumsTab() {
       <p>After an event, it turns into a shared photo album for everyone who was invited.</p></div>`;
   }
   const now = Date.now();
-  const list = [...S.plans.filter((p) => p.status === "scheduled" && p.startAt <= now && endOf(p) >= now), ...pastPlans()];
+  const list = [...S.plans.filter((p) => p.status === "scheduled" && started(p) && endOf(p) >= now), ...pastPlans()];
   let html = `<div class="section-title"><h2>Albums</h2><span></span></div>`;
   if (!list.length && !S.past?.loading) {
     html += `<div class="empty"><div class="big">📸</div><h2>No albums yet</h2>
@@ -681,7 +710,7 @@ function albumsTab() {
   }
   html += list.map((p) => `
     <button class="card album-row" data-action="open-album" data-id="${esc(p.id)}">
-      <span><b>${esc(p.title)}</b><small>${fmtDay(p.startAt)} · ${audienceLabel(p)}</small></span><span aria-hidden="true">›</span>
+      <span><b>${esc(p.title)}</b><small>${repeats(p) ? repeatLabel(p) : fmtDay(p.startAt)} · ${audienceLabel(p)}</small></span><span aria-hidden="true">›</span>
     </button>`).join("");
   return html + morePastButton("scheduled");
 }
@@ -711,7 +740,7 @@ function albumView() {
   const up = S.upload;
   return `
     <button class="link-btn" data-action="close-album">‹ All albums</button>
-    <div class="section-title"><h2>${esc(p.title)}</h2><span>${fmtDay(p.startAt)}</span></div>
+    <div class="section-title"><h2>${esc(p.title)}</h2><span>${repeats(p) ? "" : fmtDay(p.startAt)}</span></div>
     <button class="btn" data-action="add-photos" ${up ? "disabled" : ""}>${up ? `Adding ${up.done + 1} of ${up.total}…` : "Add photos"}</button>
     <p class="hint" style="margin:8px 0 16px">${audienceLabel(p)} can see and add photos. Copies are shrunk for sharing, so keep your originals.</p>
     ${!loaded ? `<p class="empty">Loading…</p>` : photos.length
@@ -875,6 +904,14 @@ function audienceField(d, noun) {
       </div>`;
 }
 
+// "Does it repeat?" picker, shared by the idea and event sheets.
+function repeatField(d, hint) {
+  return `<div class="field"><span>Does it repeat?</span>
+        <div class="chips">${REPEAT_OPTIONS.map(([v, label]) =>
+          `<button type="button" class="chip" data-sheet="repeat" data-val="${v}" aria-pressed="${d.repeat === v}">${label}</button>`).join("")}</div>
+        ${d.repeat !== "none" ? `<p class="hint" style="margin:8px 0 0">${hint}</p>` : ""}</div>`;
+}
+
 // "When?" picker, shared by new ideas and ones being brought back.
 function whenField(d) {
   return `<div class="field"><span>When?</span>
@@ -919,6 +956,7 @@ function renderIdeaSheet() {
       <label class="field"><span>Details <small>(optional)</small></span>
         <textarea class="input" name="details" maxlength="1000" placeholder="Where, what to bring, any ideas…">${esc(d.details)}</textarea></label>
       ${whenField(d)}
+      ${repeatField(d, `“I'm in” will mean someone can come regularly. You'll pick the first date and time later.`)}
       <div class="field"><span>How many people to make it happen? <small>(including you)</small></span>
         <div class="stepper">
           <button type="button" data-sheet="step" data-val="-1" aria-label="Fewer">−</button>
@@ -936,11 +974,12 @@ function localInputValue(ms) {
   const d = new Date(ms), two = (n) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}T${two(d.getHours())}:${two(d.getMinutes())}`;
 }
-const freshEvent = () => ({ planId: null, title: "", details: "", value: "", location: "", durationMins: 120, audience: "everyone", picked: new Set() });
+const freshEvent = () => ({ planId: null, title: "", details: "", value: "", location: "", durationMins: 120, repeat: "none", audience: "everyone", picked: new Set() });
 function eventDraftFrom(p) {
   const value = localInputValue(p.startAt);
   return {
-    planId: p.id, title: p.title, details: p.details || "", value, originalValue: value, startAt: p.startAt,
+    planId: p.id, title: p.title, details: p.details || "", value, originalValue: value, startAt: p.firstAt ?? p.startAt,
+    repeat: repeats(p) ? p.repeat : "none", originalRepeat: repeats(p) ? p.repeat : "none",
     location: p.location || "", durationMins: p.durationMins || 120, audience: p.audience,
     // Start from who's invited now, or who's going if it was open to everyone.
     picked: new Set((p.audience === "people" ? p.visibleTo : p.interested).filter((u) => u !== S.user.uid && S.members[u]))
@@ -950,6 +989,11 @@ function eventDraftFrom(p) {
 function droppedBy(d, p) {
   if (!p || d.audience === "everyone") return [];
   return p.interested.filter((u) => u !== S.user.uid && !d.picked.has(u));
+}
+function seriesHint(d) {
+  const label = d.value ? repeatLabel({ repeat: d.repeat, startAt: new Date(d.value).getTime() }) : "";
+  return d.planId ? `${label ? `${label}. ` : ""}Changes apply to every date from here on.`
+    : `${label ? `${label}, starting then. ` : ""}People answer once for the whole series and can skip single dates.`;
 }
 function renderEventSheet() {
   const d = eventDraft;
@@ -965,6 +1009,7 @@ function renderEventSheet() {
       <label class="field"><span>When?</span>
         <input class="input" type="datetime-local" name="start" value="${esc(d.value)}" required></label>
       ${editing ? `<p class="hint" style="margin:-8px 0 14px">If you change the time, anyone who already added this to their calendar will need to add it again.</p>` : ""}
+      ${repeatField(d, seriesHint(d))}
       <label class="field"><span>About how long?</span>
         <select class="input" name="duration">${LENGTHS.map(([v, l]) =>
           `<option value="${v}" ${d.durationMins === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>
@@ -982,13 +1027,14 @@ function renderEventSheet() {
 // Pick a time (creator only)
 function blankOption() { return { id: "o" + Math.random().toString(36).slice(2, 8), value: "" }; }
 function renderPlanSheet() {
-  const p = S.plans.find((x) => x.id === planDraft.planId);
+  const p = findPlan(planDraft.planId);
   if (!p) return sheet.close();
   const filled = planDraft.options.filter((o) => o.value).length;
   sheet.innerHTML = `
     <form class="sheet-body" id="plan-form" novalidate>
       ${sheetHead("Pick a time")}
       <p class="hint" style="margin:-8px 0 14px">for <b>${esc(p.title)}</b>. Add one time to schedule it now, or a few to let people vote.</p>
+      ${repeats(p) ? `<p class="hint" style="margin:-6px 0 14px">🔁 This repeats ${{ weekly: "every week", biweekly: "every 2 weeks", monthly: "every month" }[p.repeat]}, starting with the time you pick.</p>` : ""}
       ${planDraft.checkTime ? `<p class="hint" style="margin:-6px 0 14px">Your idea had a date but no time, so this starts at noon. <b>Set the right time below.</b></p>` : ""}
       <div class="field"><span>Time options</span>
         ${planDraft.options.map((o, i) => `
@@ -1030,6 +1076,37 @@ function renderProfileSheet() {
     </form>`;
 }
 
+// The next dates of a repeating event. People skip single dates; the poster can
+// call one off or end the series.
+let datesPlanId = null;
+let endingSeries = false;
+function renderDatesSheet() {
+  const p = findPlan(datesPlanId);
+  if (!p) return sheet.close();
+  const uid = S.user.uid;
+  const mine = p.createdBy === uid;
+  const going = p.interested.includes(uid);
+  const mySkips = p.skips?.[uid] || [];
+  const btn = (action, at, label) => `<button type="button" class="small-btn" data-sheet="${action}" data-val="${at}">${label}</button>`;
+  sheet.innerHTML = `
+    <div class="sheet-body">
+      ${sheetHead("Coming dates")}
+      <p class="hint" style="margin:-8px 0 8px">${esc(p.title)} · ${repeatLabel(p)}${going ? "" : ". Say you're going to pick which dates you can make."}</p>
+      ${upcoming(p, Date.now(), 8).map((at) => {
+        const off = isCancelled(p, at);
+        const n = p.interested.filter((u) => !(p.skips?.[u] || []).includes(at)).length;
+        return `<div class="date-line"><div class="${off ? "off" : ""}"><b>${fmtDay(at)}</b><br><small class="hint">${off ? "Cancelled" : `${fmtTime(at)} · ${n} going`}</small></div>
+          <div class="date-btns">${going && !off ? btn("skip", at, mySkips.includes(at) ? "✓ Skipping" : "Skip") : ""}
+          ${mine ? btn("cancel-date", at, off ? "Put back" : "Cancel date") : ""}</div></div>`;
+      }).join("")}
+      ${mine ? `<button type="button" class="link-btn ${endingSeries ? "danger" : ""}" style="margin-top:16px" data-sheet="end-series">${endingSeries ? "Tap again to end the whole series" : "End the whole series"}</button>` : ""}
+    </div>`;
+}
+async function toggleSkip(p, at) {
+  const now = Date.now(), current = (p.skips?.[S.user.uid] || []).filter((x) => x > now - 24 * 3600 * 1000);
+  await api.setSkips(S.user.uid, p.id, current.includes(at) ? current.filter((x) => x !== at) : [...current, at]);
+}
+
 // Everyone who's in, for anyone who can see the plan
 function renderWhoSheet() {
   const p = whoPlan;
@@ -1040,7 +1117,7 @@ function renderWhoSheet() {
     <div class="sheet-body">
       ${sheetHead(title)}
       <p class="hint" style="margin:-8px 0 8px">${esc(p.title)} · ${list.length} ${list.length === 1 ? "person" : "people"}</p>
-      ${list.map((u) => `<div class="who-row">${face(u)}<span>${esc(nameOf(u))}</span>${u === p.createdBy ? `<small class="hint">Posted this</small>` : ""}</div>`).join("")
+      ${list.map((u) => `<div class="who-row">${face(u)}<span>${esc(nameOf(u))}${p.status === "scheduled" && skips(p, u) ? `<br><small class="hint">Skipping ${fmtDay(p.startAt)}</small>` : ""}</span>${u === p.createdBy ? `<small class="hint">Posted this</small>` : ""}</div>`).join("")
         || `<p class="hint">No one yet.</p>`}
     </div>`;
 }
@@ -1088,7 +1165,7 @@ function renderInstallSheet() {
 
 function openSheet(kind) {
   sheetKind = kind;
-  ({ idea: renderIdeaSheet, event: renderEventSheet, plan: renderPlanSheet, profile: renderProfileSheet, revive: renderReviveSheet, who: renderWhoSheet, install: renderInstallSheet })[kind]();
+  ({ idea: renderIdeaSheet, event: renderEventSheet, plan: renderPlanSheet, profile: renderProfileSheet, revive: renderReviveSheet, dates: renderDatesSheet, who: renderWhoSheet, install: renderInstallSheet })[kind]();
   if (!sheet.open) sheet.showModal();
 }
 function rerenderSheet() {
@@ -1117,6 +1194,7 @@ sheet.addEventListener("click", async (e) => {
       break;
     case "when": d.when = val; d.dated = false; rerenderSheet(); break;
     case "dated": d.dated = true; rerenderSheet(); break;
+    case "repeat": d.repeat = val; rerenderSheet(); break;
     case "step": d.minPeople = Math.min(40, Math.max(2, d.minPeople + Number(val))); rerenderSheet(); break;
     case "audience": d.audience = val; rerenderSheet(); break;
     case "person": d.picked.has(val) ? d.picked.delete(val) : d.picked.add(val); rerenderSheet(); break;
@@ -1142,6 +1220,29 @@ sheet.addEventListener("click", async (e) => {
     case "add-opt": planDraft.options.push(blankOption()); rerenderSheet(); break;
     case "remove-opt": planDraft.options = planDraft.options.filter((o) => o.id !== val); rerenderSheet(); break;
     case "signout": sheet.close(); await turnOffPush(); api.signOut(); break;
+    case "skip":
+    case "cancel-date": {
+      const p = findPlan(datesPlanId), at = Number(val);
+      el.disabled = true;
+      try {
+        if (el.dataset.sheet === "skip") await toggleSkip(p, at);
+        else {
+          const kept = (p.skipDates || []).filter((x) => x > Date.now() - 24 * 3600 * 1000);
+          await api.cancelDates(p.id, kept.includes(at) ? kept.filter((x) => x !== at) : [...kept, at]);
+        }
+      } catch (ex) { toast(friendlyError(ex)); }
+      if (sheetKind === "dates" && sheet.open) rerenderSheet();
+      break;
+    }
+    case "end-series": {
+      if (!endingSeries) { endingSeries = true; rerenderSheet(); break; }
+      const p = findPlan(datesPlanId);
+      sheet.close();
+      // Nothing to look back on if it never started, so just remove it.
+      try { if (started(p)) await api.endSeries(p.id); else await api.deletePlan(p.id); toast("Series ended"); }
+      catch (ex) { toast(friendlyError(ex)); }
+      break;
+    }
     case "push":
       el.disabled = true;
       if (pushOn()) { await turnOffPush(); toast("Notifications are off on this phone"); render(); }
@@ -1183,7 +1284,10 @@ sheet.addEventListener("change", (e) => {
   if (sheetKind === "revive" && e.target.name === "date") reviveDraft.date = e.target.value;
   if (sheetKind === "idea" && e.target.name === "time") S.draft.time = e.target.value;
   if (sheetKind === "revive" && e.target.name === "time") reviveDraft.time = e.target.value;
-  if (sheetKind === "event" && e.target.name === "start") eventDraft.value = e.target.value;
+  if (sheetKind === "event" && e.target.name === "start") {
+    eventDraft.value = e.target.value;
+    if (eventDraft.repeat !== "none") rerenderSheet();   // the "Every Friday" text follows the date
+  }
 });
 
 sheet.addEventListener("submit", async (e) => {
@@ -1202,7 +1306,7 @@ sheet.addEventListener("submit", async (e) => {
     try {
       await api.createPlan(uid, {
         title, details: d.details.trim(), when, activeUntil, minPeople: d.minPeople,
-        audience: d.audience,
+        audience: d.audience, repeat: d.repeat,
         visibleTo: d.audience === "people" ? [uid, ...d.picked] : [uid]
       });
       S.draft = freshDraft();
@@ -1231,12 +1335,14 @@ sheet.addEventListener("submit", async (e) => {
     if (d.audience === "people" && !d.picked.size) return sheetError("Pick at least one person, or choose Everyone.");
     // Only a new time has to be in the future, so you can still fix details once an event has started.
     const sameTime = d.planId && d.value === d.originalValue;
-    const startAt = sameTime ? d.startAt : new Date(d.value).getTime();
+    // A series keeps its first date unless its time or rhythm changed.
+    const startAt = sameTime && d.repeat === d.originalRepeat ? d.startAt : new Date(d.value).getTime();
     if (!sameTime && startAt < Date.now()) return sheetError("That time is in the past.");
     const data = {
       title, details: d.details.trim(), startAt, durationMins: d.durationMins, location: d.location.trim(),
       audience: d.audience, visibleTo: d.audience === "people" ? [uid, ...d.picked] : [uid]
     };
+    if (d.repeat !== "none" || (d.planId && d.originalRepeat !== "none")) data.repeat = d.repeat;
     btn.disabled = true;
     try {
       if (d.planId) await api.editEvent(d.planId, data, droppedBy(d, S.plans.find((x) => x.id === d.planId)));
@@ -1254,7 +1360,8 @@ sheet.addEventListener("submit", async (e) => {
     if (options.some((o) => o.startAt < Date.now())) return sheetError("One of those times is in the past.");
     btn.disabled = true;
     try {
-      await api.planIt(planDraft.planId, { options, location: planDraft.location.trim(), durationMins: planDraft.durationMins });
+      await api.planIt(planDraft.planId, { options, location: planDraft.location.trim(), durationMins: planDraft.durationMins,
+        repeat: findPlan(planDraft.planId)?.repeat });
       sheet.close();
       S.tab = "events"; render();
       toast(options.length === 1 ? "It's on! 📅" : "Poll sent: friends can vote now 🗳️");
@@ -1342,7 +1449,7 @@ $app.addEventListener("click", async (e) => {
       if (on && !pushOn() && !(await turnOnPush())) break;
       try {
         await api.setReminder(S.user.uid, id, on);
-        toast(on ? "We'll remind you the day before 🔔" : "Reminder removed");
+        toast(on ? `We'll remind you the day before${repeats(p) ? " each date" : ""} 🔔` : "Reminder removed");
       } catch (ex) { toast(friendlyError(ex)); }
       break;
     }
@@ -1387,10 +1494,14 @@ $app.addEventListener("click", async (e) => {
     case "lock": {
       const opt = p?.options.find((o) => o.id === el.dataset.opt);
       if (!opt) break;
-      try { await api.lockTime(id, opt.startAt, p.durationMins || 120); toast(`Locked in: ${fmtWhen(opt.startAt)} 📅`); }
+      try { await api.lockTime(id, opt.startAt, p.durationMins || 120, p.repeat); toast(`Locked in: ${fmtWhen(opt.startAt)} 📅`); }
       catch (ex) { toast(friendlyError(ex)); }
       break;
     }
+    case "dates": datesPlanId = id; endingSeries = false; openSheet("dates"); break;
+    case "skip-next":
+      try { await toggleSkip(p, p.startAt); } catch (ex) { toast(friendlyError(ex)); }
+      break;
     case "ics": if (p) downloadIcs(p); break;
     case "delete": {
       if (S.confirmDelete !== id) { S.confirmDelete = id; render(); break; }
@@ -1448,4 +1559,8 @@ if ("serviceWorker" in navigator && location.protocol === "https:") {
   navigator.serviceWorker.register("sw.js").catch(() => { /* app still works without it */ });
 }
 // Keep "5m ago" labels fresh.
-setInterval(() => { if (S.member && !sheet.open) render(); }, 60000);
+setInterval(() => {
+  if (!S.member || sheet.open) return;
+  S.plans = S.plans.map(withNextDate);
+  render();
+}, 60000);

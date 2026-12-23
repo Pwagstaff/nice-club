@@ -116,11 +116,29 @@ service cloud.firestore {
           && d.durationMins is int && d.durationMins > 0 && d.durationMins <= 1440
           && d.location is string && d.location.size() <= 120;
       }
+      // Repeating events: one post for the whole series.
+      function isSeries(d) {
+        return d.get('repeat', 'none') in ['weekly', 'biweekly', 'monthly'];
+      }
+      function validRepeat(d) {
+        return d.get('repeat', 'none') in ['none', 'weekly', 'biweekly', 'monthly']
+          && d.get('skipDates', []) is list && d.get('skipDates', []).size() <= 100
+          && d.get('until', 0) is int;
+      }
+      // Skipping single dates of a series: only your own.
+      function skippingOnlyForMe() {
+        return isSeries(resource.data)
+          && request.resource.data.skips.diff(resource.data.get('skips', {}))
+               .affectedKeys().hasOnly([request.auth.uid])
+          && request.resource.data.skips.get(request.auth.uid, []) is list
+          && request.resource.data.skips.get(request.auth.uid, []).size() <= 60;
+      }
       // activeUntil says when a post leaves the main lists: when an event ends,
       // when an idea's week, month or date is over, or a far-off number while
       // a time is being picked. (Optional for older posts.)
       function validActiveUntil(d) {
         return !('activeUntil' in d)
+          || (d.status == 'scheduled' && isSeries(d) && d.activeUntil is int)
           || (d.status == 'scheduled' && d.activeUntil == d.startAt + d.durationMins * 60000)
           || (d.status == 'idea' && d.activeUntil is int)
           || (d.status == 'polling' && d.activeUntil == 9000000000000000);
@@ -138,6 +156,7 @@ service cloud.firestore {
 
       allow create: if isMember()
         && validPost(request.resource.data)
+        && validRepeat(request.resource.data)
         && validActiveUntil(request.resource.data)
         && request.resource.data.createdBy == request.auth.uid
         && request.resource.data.createdAt == request.time
@@ -146,12 +165,12 @@ service cloud.firestore {
           // An idea
           (request.resource.data.status == 'idea'
             && request.resource.data.keys().hasOnly(['title', 'details', 'when', 'minPeople', 'status',
-                 'createdBy', 'createdAt', 'interested', 'audience', 'visibleTo', 'activeUntil']))
+                 'createdBy', 'createdAt', 'interested', 'audience', 'visibleTo', 'activeUntil', 'repeat']))
           // An event with a set time
           || (request.resource.data.status == 'scheduled'
             && request.resource.data.keys().hasOnly(['title', 'details', 'when', 'minPeople', 'status',
                  'createdBy', 'createdAt', 'interested', 'audience', 'visibleTo',
-                 'startAt', 'durationMins', 'location', 'activeUntil'])
+                 'startAt', 'durationMins', 'location', 'activeUntil', 'repeat'])
             && validEvent(request.resource.data))
         );
 
@@ -160,6 +179,8 @@ service cloud.firestore {
         (onlyChanged(['interested', 'declined']) && answering())
         // Voting on poll times: only your own votes.
         || (onlyChanged(['votes']) && votingOnlyForMe())
+        // Skipping one date of a repeating event: only for yourself.
+        || (onlyChanged(['skips']) && skippingOnlyForMe())
         // The creator plans it: sets times, location, length, locks a time.
         || (isCreator()
             && onlyChanged(['status', 'options', 'votes', 'startAt', 'durationMins', 'location', 'activeUntil'])
@@ -168,8 +189,10 @@ service cloud.firestore {
         // The creator edits it: details, time, place, and who it's for.
         || (isCreator()
             && onlyChanged(['title', 'details', 'when', 'minPeople', 'startAt', 'durationMins', 'location',
-                 'audience', 'visibleTo', 'interested', 'activeUntil'])
+                 'audience', 'visibleTo', 'interested', 'activeUntil',
+                 'repeat', 'skipDates', 'until'])
             && validPost(request.resource.data)
+            && validRepeat(request.resource.data)
             && validActiveUntil(request.resource.data)
             && (request.resource.data.status != 'scheduled' || validEvent(request.resource.data))
             && onlyDropsUninvited())

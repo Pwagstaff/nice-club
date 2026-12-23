@@ -52,6 +52,10 @@ function seed() {
         when: "This week", minPeople: 3, status: "scheduled", audience: "everyone", visibleTo: ["m2"],
         createdBy: "m2", createdAt: now - 4 * 24 * h, interested: ["m2", "m5", "m1"],
         startAt: at(3, 19), durationMins: 120, location: "Migration Brewing, NE Glisan", options: [], votes: {} },
+      { id: "p8", title: "D&D campaign", details: "New players welcome. We'll build characters the first night.",
+        when: "", minPeople: 4, status: "scheduled", audience: "everyone", visibleTo: ["m4"], repeat: "weekly",
+        createdBy: "m4", createdAt: now - 10 * 24 * h, interested: ["m4", "m5", "m6", "m3"],
+        startAt: at(-9, 18, 30), durationMins: 180, location: "Dev's place", options: [], votes: {} },
       { id: "p7", title: "Pumpkin carving", details: "",
         when: "This weekend", minPeople: 3, status: "scheduled", audience: "everyone", visibleTo: ["m3"],
         createdBy: "m3", createdAt: now - 20 * 24 * h, interested: ["m3", "m1", "m6", "m4"],
@@ -86,7 +90,7 @@ export function createBackend() {
   const watch = (set, item) => { set.add(item); setTimeout(emit, 0); return () => set.delete(item); };
   const wait = () => new Promise((r) => setTimeout(r, 120));
   const err = (code) => Object.assign(new Error(code), { code });
-  const isPast = (p) => (p.status === "scheduled" ? p.startAt + p.durationMins * 60000
+  const isPast = (p) => (p.status === "scheduled" && p.repeat && p.repeat !== "none" ? p.until || Infinity : p.status === "scheduled" ? p.startAt + p.durationMins * 60000
     : p.status === "idea" ? p.activeUntil || Infinity : Infinity) < Date.now();
   // Demo photos stay in memory, so they're gone when the page is refreshed.
   const photos = {};              // planId → [{ id, by, thumb, url }]
@@ -134,23 +138,23 @@ export function createBackend() {
       return { plans: copy(state.plans.filter((p) => canSee(p, uid) && isPast(p))), next: null };
     },
     async upgradeMyPlans() {},
-    async createPlan(uid, { title, details, when, activeUntil, minPeople, audience, visibleTo }) {
+    async createPlan(uid, { title, details, when, activeUntil, minPeople, audience, visibleTo, repeat }) {
       await wait();
-      state.plans.push({ id: "p" + Date.now(), title, details, when, activeUntil, minPeople, audience, visibleTo,
+      state.plans.push({ id: "p" + Date.now(), title, details, when, activeUntil, minPeople, audience, visibleTo, repeat,
         status: "idea", createdBy: uid, createdAt: Date.now(), interested: [uid] });
       emit();
     },
     async reviveIdea(planId, { when, activeUntil }) { Object.assign(plan(planId), { when, activeUntil }); emit(); },
-    async createEvent(uid, { title, details, startAt, durationMins, location, audience, visibleTo }) {
+    async createEvent(uid, { title, details, startAt, durationMins, location, audience, visibleTo, repeat }) {
       await wait();
-      state.plans.push({ id: "p" + Date.now(), title, details, when: "", minPeople: 2, audience, visibleTo,
+      state.plans.push({ id: "p" + Date.now(), title, details, when: "", minPeople: 2, audience, visibleTo, repeat,
         status: "scheduled", startAt, durationMins, location, options: [], votes: {},
         createdBy: uid, createdAt: Date.now(), interested: [uid] });
       emit();
     },
-    async editEvent(planId, { title, details, startAt, durationMins, location, audience, visibleTo }, dropped) {
+    async editEvent(planId, { title, details, startAt, durationMins, location, audience, visibleTo, repeat }, dropped) {
       const p = plan(planId); if (!p) return;
-      Object.assign(p, { title, details, startAt, durationMins, location, audience, visibleTo });
+      Object.assign(p, { title, details, startAt, durationMins, location, audience, visibleTo, ...(repeat ? { repeat } : {}) });
       p.interested = p.interested.filter((u) => !dropped.includes(u));
       emit();
     },
@@ -179,6 +183,9 @@ export function createBackend() {
       Object.assign(p, { status: "scheduled", startAt, durationMins });
       emit();
     },
+    async setSkips(uid, planId, dates) { const p = plan(planId); p.skips = { ...(p.skips || {}), [uid]: dates }; emit(); },
+    async cancelDates(planId, skipDates) { plan(planId).skipDates = skipDates; emit(); },
+    async endSeries(planId) { plan(planId).until = Date.now(); emit(); },
     async deletePlan(planId) { state.plans = state.plans.filter((x) => x.id !== planId); emit(); },
 
     async getPlan(planId) { return plan(planId) ? copy(plan(planId)) : null; },

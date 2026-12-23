@@ -338,3 +338,12 @@ button.faces { background: none; border: 0; padding: 4px 0; text-align: left; }
 .who-row .face { margin: 0; }
 .who-row span:nth-child(2) { flex: 1; }
 .small-btn.on { background: var(--go); border-color: var(--go); color: #fff; }
+
+/* ── Repeating events ─────────────────── */
+.repeat-note { font-size: 14px; font-weight: 500; margin-top: 8px; }
+.repeat-row { display: flex; justify-content: space-between; align-items: center; margin-top: 8px; }
+.repeat-row .repeat-note { margin: 0; }
+.skip-line { margin: 10px 0 0; }
+.date-line { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.date-line .off b { text-decoration: line-through; color: var(--muted); }
+.date-btns { display: flex; gap: 8px; }
