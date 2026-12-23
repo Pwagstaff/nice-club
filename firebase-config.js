@@ -13,10 +13,10 @@
 //  not by hiding this config.
 // ─────────────────────────────────────────────────────────────
 export const firebaseConfig = {
-  apiKey: "PASTE_YOUR_API_KEY_HERE",
-  authDomain: "",
-  projectId: "",
-  storageBucket: "",
-  messagingSenderId: "",
-  appId: ""
+  apiKey: "AIzaSyA503AiUoFhuXvdp6njL8dWDKhRZY2z0QY",
+  authDomain: "nice-club-94204.firebaseapp.com",
+  projectId: "nice-club-94204",
+  storageBucket: "nice-club-94204.firebasestorage.app",
+  messagingSenderId: "103564481928",
+  appId: "1:103564481928:web:1f869bfa14f6c1d482d63d"
 };
