@@ -244,6 +244,9 @@ textarea.input { resize: vertical; min-height: 80px; }
 .hint { font-size: 13px; color: var(--muted); }
 
 .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.date-row { display: grid; grid-template-columns: 1.2fr 1fr; gap: 10px; margin-top: 10px; }
+.date-row small { display: block; color: var(--muted); margin-bottom: 4px; font-weight: 400; }
+.date-row .input { width: 100%; min-width: 0; }
 .chip {
   border: 1.5px solid var(--line); background: var(--card); border-radius: 999px; padding: 8px 14px; font-size: 14px; font-weight: 500;
 }
