@@ -12,8 +12,8 @@ const { createBackend } = DEMO
   ? await import("./backend-demo.js")
   : await import("./backend-firebase.js");
 const api = createBackend(firebaseConfig, pushKey);
-// Turn on once Firebase Storage is set up (SETUP.md, step 8).
-const PHOTOS_ON = DEMO || false;
+// Needs Firebase Storage (SETUP.md, step 8). Set to false to hide albums.
+const PHOTOS_ON = true;
 
 // ── App state ───────────────────────────────────────────────
 const freshDraft = () => ({ title: "", details: "", when: "This month", dated: false, date: "", time: "", repeat: "none", minPeople: 3, audience: "everyone", picked: new Set() });
@@ -904,11 +904,20 @@ function audienceField(d, noun) {
       </div>`;
 }
 
+// Every month: on the same weekday (the usual), or on the same date.
+function monthlyChoice(d) {
+  const first = d.value || (d.dated && d.date ? `${d.date}T12:00` : "");
+  const label = (repeat, example) => (first ? repeatLabel({ repeat, startAt: new Date(first).getTime() }) : example);
+  return `<p class="mini-label" style="margin-top:12px">Repeats on</p>
+        <div class="chips">${[["monthly", label("monthly", "The same weekday, like the second Friday")], ["monthlydate", label("monthlydate", "The same date, like the 15th")]]
+    .map(([v, text]) => `<button type="button" class="chip" data-sheet="repeat" data-val="${v}" aria-pressed="${d.repeat === v}">${text}</button>`).join("")}</div>`;
+}
 // "Does it repeat?" picker, shared by the idea and event sheets.
 function repeatField(d, hint) {
   return `<div class="field"><span>Does it repeat?</span>
         <div class="chips">${REPEAT_OPTIONS.map(([v, label]) =>
-          `<button type="button" class="chip" data-sheet="repeat" data-val="${v}" aria-pressed="${d.repeat === v}">${label}</button>`).join("")}</div>
+          `<button type="button" class="chip" data-sheet="repeat" data-val="${v}" aria-pressed="${d.repeat === v || (v === "monthly" && d.repeat === "monthlydate")}">${label}</button>`).join("")}</div>
+        ${d.repeat.startsWith("monthly") ? monthlyChoice(d) : ""}
         ${d.repeat !== "none" ? `<p class="hint" style="margin:8px 0 0">${hint}</p>` : ""}</div>`;
 }
 
@@ -1034,7 +1043,7 @@ function renderPlanSheet() {
     <form class="sheet-body" id="plan-form" novalidate>
       ${sheetHead("Pick a time")}
       <p class="hint" style="margin:-8px 0 14px">for <b>${esc(p.title)}</b>. Add one time to schedule it now, or a few to let people vote.</p>
-      ${repeats(p) ? `<p class="hint" style="margin:-6px 0 14px">🔁 This repeats ${{ weekly: "every week", biweekly: "every 2 weeks", monthly: "every month" }[p.repeat]}, starting with the time you pick.</p>` : ""}
+      ${repeats(p) ? `<p class="hint" style="margin:-6px 0 14px">🔁 This repeats ${{ weekly: "every week", biweekly: "every 2 weeks", monthly: "every month on the same weekday", monthlydate: "every month on the same date" }[p.repeat]}, starting with the time you pick.</p>` : ""}
       ${planDraft.checkTime ? `<p class="hint" style="margin:-6px 0 14px">Your idea had a date but no time, so this starts at noon. <b>Set the right time below.</b></p>` : ""}
       <div class="field"><span>Time options</span>
         ${planDraft.options.map((o, i) => `

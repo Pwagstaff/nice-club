@@ -12,7 +12,7 @@ A small app for a friend group: post an idea → friends tap **I'm in** → pick
 - **Edit an event** you posted: title, time, place, details, and who's invited. Anyone you un-invite is taken off the "going" list and stops seeing it.
 - **Events tab:** polls and upcoming events, in date order, filtered by All (going or not answered), I'm going, or Not going. Saying "Not going" never removes access. Past events load only when someone taps "See past events", which keeps database use low.
 - **Photo albums** for events that have started (once Firebase Storage is set up): photos are shrunk on the phone first, and each person can add 50 in 24 hours
-- **Repeating** ideas and events: every week, every 2 weeks or every month (same weekday, like the second Friday). One post and one answer cover the series, people can skip single dates, and the poster can cancel one date or end the series
+- **Repeating** ideas and events: every week, every 2 weeks or every month (same weekday, like the second Friday, or same date, like the 15th). One post and one answer cover the series, people can skip single dates, and the poster can cancel one date or end the series
 - **Older ideas:** ideas leave the main list when their week, weekend, month or date is over ("Sometime" lasts 60 days). They move to "See older ideas", where the poster can bring them back
 - **Notifications** (once set up): new invites, changes to things you're in, an optional "Remind me" the day before, and a note to the poster when an idea's time passes
 - **Add to calendar** once you're going: "Apple / Outlook" (an .ics file that opens the iPhone's Add Event screen) or "Google Calendar" (opens Google Calendar pre-filled)
@@ -48,7 +48,7 @@ plans/{planId}                   { title, details, when, minPeople,
                                    createdBy, createdAt, interested: [uids], declined: [uids],
                                    options: [{ id, startAt }], votes: { uid: [optionIds] },
                                    startAt, durationMins, location,
-                                   repeat: "weekly" | "biweekly" | "monthly" (startAt is the first date),
+                                   repeat: "weekly" | "biweekly" | "monthly" | "monthlydate" (startAt is the first date),
                                    skipDates: [ms] (cancelled dates), skips: { uid: [ms] }, until (series ended),
                                    activeUntil }  ← end time, or 9000000000000000 while no time is set
 members/{uid}/devices/{token}    { at }                           ← phones that get notifications; private

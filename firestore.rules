@@ -118,10 +118,10 @@ service cloud.firestore {
       }
       // Repeating events: one post for the whole series.
       function isSeries(d) {
-        return d.get('repeat', 'none') in ['weekly', 'biweekly', 'monthly'];
+        return d.get('repeat', 'none') in ['weekly', 'biweekly', 'monthly', 'monthlydate'];
       }
       function validRepeat(d) {
-        return d.get('repeat', 'none') in ['none', 'weekly', 'biweekly', 'monthly']
+        return d.get('repeat', 'none') in ['none', 'weekly', 'biweekly', 'monthly', 'monthlydate']
           && d.get('skipDates', []) is list && d.get('skipDates', []).size() <= 100
           && d.get('until', 0) is int;
       }

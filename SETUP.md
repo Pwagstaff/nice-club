@@ -95,7 +95,6 @@ https://YOUR-GITHUB-USERNAME.github.io/nice-club/?invite=YOUR-CODE
 1. In Firebase, upgrade the project to **Blaze** and set a budget alert (for example $5). An alert warns you; it doesn't stop charges.
 2. Go to **Build → Storage → Get started**. Choose location **`us-west1`** and **production mode**.
 3. Open the **Rules** tab, paste in the whole contents of **`storage.rules`**, and click **Publish**. If Firebase asks to let Storage rules read Firestore, allow it.
-4. In `app.js`, change `PHOTOS_ON = DEMO || false` to `PHOTOS_ON = true`.
 
 Limits built in: members only, 50 photos per person in 24 hours, under 1 MB each (the app shrinks them first).
 

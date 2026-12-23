@@ -24,4 +24,4 @@ export const firebaseConfig = {
 // Lets phones sign up for notifications. From Firebase: Project settings →
 // Cloud Messaging → Web Push certificates → Key pair. Safe to be public.
 // While it's empty, everything about notifications stays hidden.
-export const pushKey = "";
+export const pushKey = "BA8pMEBOxkSc23LpybYUzUVMzy0WnEjkwoD2Lsg9TB6oMypfw9qYuwpG3XcjqX0G-kNCky1G4N2jvtSJKqqAakE";
