@@ -360,7 +360,7 @@ function ideaCard(p) {
         <div class="bar"><i style="width:${pct}%"></i></div>
       </div>
       <div class="card-foot">
-        <div class="faces">${people.slice(0, 5).map((u) => face(u)).join("")}<span class="names">${esc(namesText(people))}</span></div>
+        ${peopleButton(p, namesText(people))}
         ${inButton(p, "I'm in")}
       </div>
       ${mine
@@ -372,6 +372,11 @@ function ideaCard(p) {
     </article>`;
 }
 
+// Faces plus a short summary. Tapping it lists everyone.
+function peopleButton(p, text) {
+  return `<button class="faces" data-action="who" data-id="${esc(p.id)}">
+    ${meFirst(p.interested).slice(0, 5).map((u) => face(u)).join("")}<span class="names">${esc(text)} ›</span></button>`;
+}
 function inButton(p, label) {
   const isIn = p.interested.includes(S.user.uid);
   return `<button class="in-btn ${isIn ? "on" : ""}" data-action="toggle-in" data-id="${esc(p.id)}"
@@ -459,8 +464,7 @@ function pollCard(p) {
         : "Tap “I'm in” to vote on times."} ${voters.length} of ${p.interested.length} have voted.</p>
       <div class="opts">${rows}</div>
       <div class="card-foot">
-        <div class="faces">${meFirst(p.interested).slice(0, 5).map((u) => face(u)).join("")}
-          <span class="names">${esc(namesText(meFirst(p.interested)))}${notGoingText(p)}</span></div>
+        ${peopleButton(p, namesText(meFirst(p.interested)) + notGoingText(p))}
       </div>
       ${answerButtons(p, "I'm in")}
       ${mine ? `<div class="owner-row">${deleteButton(p, "Cancel")}</div>` : ""}
@@ -485,8 +489,7 @@ function eventCard(p) {
       </div>
       ${p.details ? `<p class="details">${esc(p.details)}</p>` : ""}
       <div class="card-foot">
-        <div class="faces">${meFirst(p.interested).slice(0, 5).map((u) => face(u)).join("")}
-          <span class="names">${p.interested.length} going${notGoingText(p)}</span></div>
+        ${peopleButton(p, `${p.interested.length} going${notGoingText(p)}`)}
       </div>
       ${answerButtons(p, "I'm going")}
       ${going ? `<div class="cal-row">
@@ -507,7 +510,8 @@ function pastCard(p) {
   return `
     <article class="card past">
       <div class="card-head"><h3>${esc(p.title)}</h3><span class="when-chip muted">${fmtDay(p.startAt)}</span></div>
-      <div class="meta">${p.interested.length} went${p.location ? ` · ${esc(p.location)}` : ""}</div>
+      ${p.location ? `<div class="meta">📍 ${esc(p.location)}</div>` : ""}
+      <div style="margin-top:10px">${peopleButton(p, `${p.interested.length} went`)}</div>
       ${PHOTOS_ON ? `<button class="small-btn" style="margin-top:10px" data-action="open-album" data-id="${esc(p.id)}">📸 Photos</button>`
         : `<p class="hint" style="margin:8px 0 0">📸 Photo albums are coming soon.</p>`}
     </article>`;
@@ -674,7 +678,8 @@ function installTip() {
 const sheet = document.createElement("dialog");
 sheet.className = "sheet";
 document.body.appendChild(sheet);
-let sheetKind = null;     // "idea" | "event" | "plan" | "profile"
+let sheetKind = null;     // "idea" | "event" | "plan" | "profile" | "who"
+let whoPlan = null;       // for the "who's going" list
 let planDraft = null;     // for the "pick a time" sheet
 let eventDraft = null;    // for the "post an event" / "edit event" sheet
 
@@ -831,9 +836,24 @@ function renderProfileSheet() {
     </form>`;
 }
 
+// Everyone who's in, for anyone who can see the plan
+function renderWhoSheet() {
+  const p = whoPlan;
+  const title = p.status !== "scheduled" ? "Who's in" : endOf(p) < Date.now() ? "Who went" : "Who's going";
+  const others = p.interested.filter((u) => u !== S.user.uid).sort((a, b) => nameOf(a).localeCompare(nameOf(b)));
+  const list = p.interested.includes(S.user.uid) ? [S.user.uid, ...others] : others;
+  sheet.innerHTML = `
+    <div class="sheet-body">
+      ${sheetHead(title)}
+      <p class="hint" style="margin:-8px 0 8px">${esc(p.title)} · ${list.length} ${list.length === 1 ? "person" : "people"}</p>
+      ${list.map((u) => `<div class="who-row">${face(u)}<span>${esc(nameOf(u))}</span>${u === p.createdBy ? `<small class="hint">Posted this</small>` : ""}</div>`).join("")
+        || `<p class="hint">No one yet.</p>`}
+    </div>`;
+}
+
 function openSheet(kind) {
   sheetKind = kind;
-  ({ idea: renderIdeaSheet, event: renderEventSheet, plan: renderPlanSheet, profile: renderProfileSheet })[kind]();
+  ({ idea: renderIdeaSheet, event: renderEventSheet, plan: renderPlanSheet, profile: renderProfileSheet, who: renderWhoSheet })[kind]();
   if (!sheet.open) sheet.showModal();
 }
 function rerenderSheet() {
@@ -1006,6 +1026,7 @@ $app.addEventListener("click", async (e) => {
     }
     case "signout": api.signOut(); break;
     case "profile": openSheet("profile"); break;
+    case "who": if (p) { whoPlan = p; openSheet("who"); } break;
     case "new-idea": openSheet("idea"); sheet.querySelector('[name="title"]').focus(); break;
     case "new-event": eventDraft = freshEvent(); openSheet("event"); sheet.querySelector('[name="title"]').focus(); break;
     case "edit-event": if (p) { eventDraft = eventDraftFrom(p); openSheet("event"); } break;

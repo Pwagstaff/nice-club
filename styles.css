@@ -308,3 +308,9 @@ dialog.viewer[open] { display: flex; flex-direction: column; }
 .in-btn.no { border-color: var(--line); color: var(--ink); }
 .in-btn.no.on { background: var(--muted); border-color: var(--muted); color: var(--card); }
 .filters { margin-bottom: 14px; }
+
+/* ── Who's going ──────────────────────── */
+button.faces { background: none; border: 0; padding: 4px 0; text-align: left; }
+.who-row { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.who-row .face { margin: 0; }
+.who-row span:nth-child(2) { flex: 1; }
