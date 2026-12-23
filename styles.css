@@ -283,3 +283,9 @@ dialog.sheet[open] { animation: up .22s ease-out; }
   background: var(--ink); color: var(--bg); padding: 10px 16px; border-radius: 12px; font-size: 14px;
   z-index: 50; max-width: calc(100% - 32px); box-shadow: var(--shadow);
 }
+
+/* ── Who's going ──────────────────────── */
+button.faces { background: none; border: 0; padding: 4px 0; text-align: left; }
+.who-row { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.who-row .face { margin: 0; }
+.who-row span:nth-child(2) { flex: 1; }
