@@ -275,6 +275,26 @@ dialog.sheet[open] { animation: up .22s ease-out; }
 }
 .install-tip p { margin: 0; flex: 1; }
 .install-tip button { background: none; border: 0; color: var(--muted); font-size: 20px; line-height: 1; padding: 0 4px; }
+.install-tip .link-btn { font-size: 14px; padding: 2px 0; }
+
+/* Picture guide for iPhone */
+.guide { list-style: none; counter-reset: step; margin: 0 0 18px; padding: 0; }
+.guide li { counter-increment: step; display: flex; gap: 12px; padding: 12px 0; }
+.guide li::before {
+  content: counter(step); flex: none; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center;
+  background: var(--accent); color: var(--accent-ink); font-weight: 700; font-size: 14px;
+}
+.guide li > div { flex: 1; min-width: 0; }
+.guide p { margin: 3px 0 0; }
+.pic { background: var(--line); border-radius: 14px; padding: 12px; margin-top: 10px; }
+.pic-bar, .pic-row { background: var(--card); border-radius: 12px; padding: 8px 12px; min-height: 48px; display: flex; align-items: center; gap: 10px; }
+.pic-row { justify-content: space-between; }
+.pic-row img { border-radius: 9px; }
+.pic-row img + span { flex: 1; }
+.pic-url { flex: 1; min-width: 0; text-align: center; color: var(--muted); font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pic i { font-style: normal; font-weight: 700; width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; }
+.pic .tap { box-shadow: 0 0 0 3px var(--accent); color: var(--accent); }
+.pic-add { padding: 5px 14px; border-radius: 999px; }
 
 .menu-btn { width: 40px; height: 40px; border-radius: 50%; border: 0; padding: 0; flex: none; }
 
