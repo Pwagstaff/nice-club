@@ -171,6 +171,7 @@ api.onUser(async (u) => {
   try { S.member = await api.getMembership(u.uid); } catch (e) { S.member = null; }
   if (S.member) startWatching();
   render();
+  if (S.member && PREVIEW_GUIDE) openSheet("install");
 });
 
 function startWatching() {
@@ -642,14 +643,23 @@ viewer.addEventListener("click", async (e) => {
   catch (ex) { viewer.close(); toast(friendlyError(ex)); }
 });
 
+// Which phone and browser, for the "add to home screen" help.
+// Add ?iphone-guide to the address to see the iPhone version on any device.
+const PREVIEW_GUIDE = new URLSearchParams(location.search).has("iphone-guide");
+const UA = navigator.userAgent;
+const IOS = PREVIEW_GUIDE || /iphone|ipad|ipod/i.test(UA) || (/macintosh/i.test(UA) && navigator.maxTouchPoints > 1);
+const IOS_OTHER_BROWSER = IOS && !PREVIEW_GUIDE
+  && (/CriOS|FxiOS|EdgiOS|OPiOS|DuckDuckGo|GSA\/|Instagram|FBAN|FBAV|Snapchat|Line\//.test(UA) || !/Safari\//.test(UA));
+const SAFARI = PREVIEW_GUIDE ? 27 : Number((UA.match(/Version\/(\d+)/) || [])[1] || 0);
+const isInstalled = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone;
+
 function installTip() {
-  const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone;
-  if (standalone || S.installTipHidden) return "";
-  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
-  const msg = S.installPrompt
-    ? `Add Nice Club to your home screen. <button class="link-btn" style="color:var(--accent);font-weight:700" data-action="install">Install</button>`
-    : ios
-      ? `Add Nice Club to your home screen: tap <b>Share</b> <span aria-hidden="true">⬆︎</span>, then <b>Add to Home Screen</b>.`
+  if ((isInstalled() || S.installTipHidden) && !PREVIEW_GUIDE) return "";
+  const go = (action, label) => `<button class="link-btn" style="color:var(--accent);font-weight:700" data-action="${action}">${label}</button>`;
+  const msg = IOS
+    ? `Add Nice Club to your home screen. ${go("install-guide", "Show me how")}`
+    : S.installPrompt
+      ? `Add Nice Club to your home screen. ${go("install", "Install")}`
       : `Add Nice Club to your home screen: open the browser menu <b>⋮</b>, then <b>Add to Home screen</b> or <b>Install app</b>.`;
   return `<div class="install-tip"><span>📲</span><p>${msg}</p>
     <button data-action="hide-tip" aria-label="Dismiss">×</button></div>`;
@@ -659,7 +669,7 @@ function installTip() {
 const sheet = document.createElement("dialog");
 sheet.className = "sheet";
 document.body.appendChild(sheet);
-let sheetKind = null;     // "idea" | "event" | "plan" | "profile" | "who"
+let sheetKind = null;     // "idea" | "event" | "plan" | "profile" | "who" | "install"
 let whoPlan = null;       // for the "who's going" list
 let planDraft = null;     // for the "pick a time" sheet
 let eventDraft = null;    // for the "post an event" / "edit event" sheet
@@ -832,9 +842,50 @@ function renderWhoSheet() {
     </div>`;
 }
 
+// Add to home screen, with a picture for each step (iPhone and iPad).
+// Safari moved these buttons in versions 26 and 27, so the first steps differ.
+const SHARE_ICON = `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3M8 7l4-4 4 4M7 11H5v10h14V11h-2"/></svg>`;
+const PLUS_ICON = `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="M12 8v8M8 12h8"/></svg>`;
+const MENU_ICON = `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>`;
+function renderInstallSheet() {
+  const site = `<span class="pic-url">${esc(location.host)}</span>`;
+  const row = (label, icon) => `<div class="pic"><div class="pic-row tap"><span>${label}</span>${icon}</div></div>`;
+  const steps = [];
+  if (IOS_OTHER_BROWSER) {
+    steps.push([`Open this page in <b>Safari</b>. Copy the link, then paste it into Safari's address bar.`,
+      `<button type="button" class="small-btn primary" data-sheet="copy-link">Copy link</button>`]);
+    steps.push([`Sign in there. This guide will be waiting under <b>Show me how</b>.`, ""]);
+  } else {
+    if (SAFARI >= 27) {
+      steps.push([`Tap the <b>three lines</b> in Safari's address bar. If you can't see them, tap the address first.`,
+        `<div class="pic"><div class="pic-bar"><i class="tap">${MENU_ICON}</i>${site}</div></div>`]);
+      steps.push([`Tap <b>Share</b>.`, row("Share", SHARE_ICON)]);
+    } else if (SAFARI === 26) {
+      steps.push([`Tap <b>•••</b> next to Safari's address bar. If you see a Share button instead, skip to step 2.`,
+        `<div class="pic"><div class="pic-bar">${site}<i class="tap">•••</i></div></div>`]);
+      steps.push([`Tap <b>Share</b>.`, row("Share", SHARE_ICON)]);
+    } else {
+      steps.push([`Tap the <b>Share</b> button in Safari.`,
+        `<div class="pic"><div class="pic-bar">${site}<i class="tap">${SHARE_ICON}</i></div></div>`]);
+    }
+    steps.push([SAFARI >= 26 ? `Tap <b>View More</b>, then <b>Add to Home Screen</b>.` : `Scroll down and tap <b>Add to Home Screen</b>.`,
+      row("Add to Home Screen", PLUS_ICON)]);
+    steps.push([`${SAFARI >= 26 ? `Leave <b>Open as Web App</b> on, then tap` : "Tap"} <b>Add</b>.`,
+      `<div class="pic"><div class="pic-row"><img src="icons/apple-touch-icon.png" alt="" width="36" height="36"><span>Nice Club</span><b class="tap pic-add">Add</b></div></div>`]);
+    steps.push([`Open Nice Club from its new icon. You may need to sign in once more, with the same account.`, ""]);
+  }
+  sheet.innerHTML = `
+    <div class="sheet-body">
+      ${sheetHead("Put Nice Club on your phone")}
+      <p class="hint" style="margin:-8px 0 6px">It takes about a minute, and then it opens like any other app.</p>
+      <ol class="guide">${steps.map(([text, pic]) => `<li><div><p>${text}</p>${pic}</div></li>`).join("")}</ol>
+      <button type="button" class="btn secondary" data-sheet="close">Close</button>
+    </div>`;
+}
+
 function openSheet(kind) {
   sheetKind = kind;
-  ({ idea: renderIdeaSheet, event: renderEventSheet, plan: renderPlanSheet, profile: renderProfileSheet, who: renderWhoSheet })[kind]();
+  ({ idea: renderIdeaSheet, event: renderEventSheet, plan: renderPlanSheet, profile: renderProfileSheet, who: renderWhoSheet, install: renderInstallSheet })[kind]();
   if (!sheet.open) sheet.showModal();
 }
 function rerenderSheet() {
@@ -857,6 +908,10 @@ sheet.addEventListener("click", async (e) => {
   const d = sheetKind === "event" ? eventDraft : S.draft;
   switch (el.dataset.sheet) {
     case "close": sheet.close(); break;
+    case "copy-link":
+      try { await navigator.clipboard.writeText(location.origin + location.pathname); el.textContent = "Copied ✓"; }
+      catch (ex) { el.outerHTML = `<input class="input" readonly value="${esc(location.origin + location.pathname)}">`; }
+      break;
     case "when": d.when = val; rerenderSheet(); break;
     case "step": d.minPeople = Math.min(40, Math.max(2, d.minPeople + Number(val))); rerenderSheet(); break;
     case "audience": d.audience = val; rerenderSheet(); break;
@@ -1033,6 +1088,7 @@ $app.addEventListener("click", async (e) => {
     case "view-photo": viewPhoto(el.dataset.photo); break;
     case "reset-demo": api.resetDemo(); toast("Demo data reset"); break;
     case "hide-tip": S.installTipHidden = true; writeLocal("nice-install-tip-hidden", "1"); render(); break;
+    case "install-guide": openSheet("install"); break;
     case "install":
       if (S.installPrompt) { S.installPrompt.prompt(); S.installPrompt = null; render(); }
       break;
@@ -1078,6 +1134,7 @@ $app.addEventListener("click", async (e) => {
 $app.addEventListener("submit", async (e) => {
   e.preventDefault();
   const f = e.target;
+  let justJoined = false;
   if (f.id === "auth-form") {
     const email = f.email.value.trim(), password = f.password.value;
     const name = f.name ? f.name.value.trim() : "";
@@ -1099,6 +1156,7 @@ $app.addEventListener("submit", async (e) => {
       writeLocal("nice-invite", code);
       S.member = await api.getMembership(S.user.uid);
       startWatching();
+      justJoined = true;
       toast(`Welcome to the club, ${name}! 👋`);
     } catch (ex) {
       S.joinError = String(ex?.code || "").includes("permission-denied")
@@ -1106,6 +1164,7 @@ $app.addEventListener("submit", async (e) => {
         : friendlyError(ex);
     }
     S.busy = false; render();
+    if (justJoined && IOS && !isInstalled()) openSheet("install");
   }
 });
 
