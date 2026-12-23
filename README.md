@@ -2,16 +2,19 @@
 
 A small app for a friend group: post an idea → friends tap **I'm in** → pick a time → event → shared photo album.
 
-**What works now (prototype v4)**
+**What works now (prototype v5)**
+- **Three looks:** Shoebox, Trailhead and Rec League. Everyone picks their own with the palette button; it's saved on that phone
 - Sign in, then join the club with an invite code
 - Post ideas with a rough "when" or a certain date (time optional), and how many people it takes
 - **Choose who sees it:** everyone in the club, or specific people. People who aren't picked never see the idea.
 - **Private saved groups** ("Hiking crew") to pick people quickly. Only you can see your groups.
-- **Pick a time:** whoever posted the idea adds one time to schedule it, or several to run a quick poll. Friends tick the times that work; the poster taps "Pick this."
-- **Post an event** directly from the Events tab when the plan is already set, with the same choice of who sees it
+- **Pick a time:** whoever posted the idea adds one time to schedule it, or several to run a quick poll. Friends tick the times that work, and the poster picks one. **Vote on dates** in Post starts with the poll right away
+- **Post an event** directly when the plan is already set, with the same choice of who sees it
 - **Edit an event** you posted: title, time, place, details, and who's invited. Anyone you un-invite is taken off the "going" list and stops seeing it.
+- **Pictures** (optional): each post gets a drawing guessed from its name, or the poster chooses one or adds a photo
+- **Two-week calendar** on the Events tab. Tap a day to open what's on it
 - **Events tab:** polls and upcoming events, in date order, filtered by All (going or not answered), I'm going, or Not going. Saying "Not going" never removes access. Past events load only when someone taps "See past events", which keeps database use low.
-- **Photo albums** for events that have started (once Firebase Storage is set up): photos are shrunk on the phone first, and each person can add 50 in 24 hours
+- **Photo albums** for events that have started (once Firebase Storage is set up): photos are shrunk on the phone first, and each person can add 50 in 24 hours. An album has one "This is nice" like and one conversation, not one per photo
 - **Repeating** ideas and events: every week, every 2 weeks or every month (same weekday, like the second Friday, or same date, like the 15th). One post and one answer cover the series, people can skip single dates, and the poster can cancel one date or end the series
 - **Older ideas:** ideas leave the main list when their week, weekend, month or date is over ("Sometime" lasts 60 days). They move to "See older ideas", where the poster can bring them back
 - **Comments** on ideas and events, with replies, for everyone who can see them
@@ -26,8 +29,9 @@ To get it running, follow **SETUP.md**. Already set it up? Re-paste `firestore.r
 | File | What it does |
 |---|---|
 | `index.html` | The page that loads the app |
-| `styles.css` | Colors, fonts, layout (light and dark mode) |
+| `styles.css` | Colors, fonts, layout, with a section per look |
 | `app.js` | Screens and what happens when you tap things |
+| `looks.js` | The drawings, icons and card layouts for the three looks |
 | `firebase-config.js` | **You edit this once** with your Firebase keys. While it's blank, the app runs in demo mode. |
 | `backend-firebase.js` | Talks to Firebase (sign-in and database) |
 | `backend-demo.js` | Pretend backend for demo mode, with sample friends, a poll, and events |
@@ -50,6 +54,8 @@ plans/{planId}                   { title, details, when, minPeople,
                                    createdBy, createdAt, interested: [uids], declined: [uids],
                                    options: [{ id, startAt }], votes: { uid: [optionIds] },
                                    startAt, durationMins, location,
+                                   pic: a drawing's name (looks.js) or a small JPEG data URL,
+                                   nice: [uids] (likes on the album),
                                    repeat: "weekly" | "biweekly" | "monthly" | "monthlydate" (startAt is the first date),
                                    skipDates: [ms] (cancelled dates), skips: { uid: [ms] }, until (series ended),
                                    activeUntil }  ← end time, or 9000000000000000 while no time is set
@@ -57,9 +63,11 @@ members/{uid}/devices/{token}    { at }                           ← phones tha
 members/{uid}/reminders/{planId} { at }                           ← "Remind me" taps; private
 plans/{planId}/photos/{photoId}  { by, at, thumb }                ← small preview; the file is in Storage at photos/{planId}/{photoId}
 plans/{planId}/comments/{id}     { by, at, text, to, thread }     ← to: the comment being answered; thread: the first comment in that conversation
+plans/{planId}/album/{id}        same as comments, but under the event's photo album
 wall/{postId}                    { by, at, text, audience, visibleTo }  ← audience is "everyone" for now; the rules also allow "friends" and "people"
 wall/{postId}/comments/{id}      same as comments on plans; whoever can see the post can see and add replies
-                                 (plans and wall posts also get "comments", the count, kept by functions/)
+                                 (functions/ keep the counts: "comments" on plans and wall posts, "albumComments"
+                                 on plans, plus the last two replies in "latest" and "albumLatest")
 uploads/{uid}                    { start, count, lastId, lastAt } ← daily photo limit
 ```
 
@@ -72,5 +80,7 @@ Known prototype limits:
 
 ## Later ideas (not built)
 - **Friends-only wall posts:** post with audience "friends" and the friends' ids in `visibleTo`. The rules and lists already handle it; it needs a friends list and a choice on the post form.
+- **Take a photo down:** let people who were at an event ask for a photo to be removed
+- **Stars:** privately star people, and invite friends, starred people or both
 - **Friends and connections:** replace "one club with an invite code" with people connecting to each other, so friends-of-friends can be included and everyone sees the invites from the circles around them.
 - Store apps (wrap with Capacitor)

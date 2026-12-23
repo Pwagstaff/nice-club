@@ -84,14 +84,14 @@ export function planMessages(planId, before, after, members, now = Date.now()) {
 }
 
 // A new comment: tells whoever posted the idea, event or wall post, and whoever
-// is being answered. kind: "plans" or "wall". answered: the comment replied to, if any.
+// is being answered. kind: "plans", "album" or "wall". answered: the comment replied to, if any.
 export function commentMessages(kind, id, post, comment, answered, members) {
   if (!post) return [];
   const canSee = (u) => members.has(u) && (post.audience === "everyone" || post.visibleTo.includes(u));
   const name = members.get(comment.by) || "Someone";
   const words = comment.text.length > 140 ? `${comment.text.slice(0, 139)}…` : comment.text;
-  const link = { planId: id, view: kind === "wall" ? "wall" : "comments" };
-  const about = kind === "wall" ? "on the wall" : `on ${post.title}`;
+  const link = { planId: id, view: kind === "plans" ? "comments" : kind };
+  const about = { wall: "on the wall", album: `on the ${post.title} photos`, plans: `on ${post.title}` }[kind];
   const poster = post.createdBy || post.by;
   const out = [];
   const add = (uid, title) => {

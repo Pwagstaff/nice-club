@@ -2,9 +2,9 @@
 // Strategy: always try the network first (so updates show up right away),
 // and fall back to the saved copy when offline.
 // If you ever change file names, bump this version number.
-const CACHE = "nice-club-v10";
+const CACHE = "nice-club-v11";
 const SHELL = [
-  "./", "index.html", "styles.css", "app.js", "firebase-config.js",
+  "./", "index.html", "styles.css", "app.js", "looks.js", "firebase-config.js",
   "backend-firebase.js", "functions/repeat.js", "backend-demo.js", "manifest.webmanifest",
   "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png"
 ];
@@ -40,7 +40,7 @@ self.addEventListener("fetch", (e) => {
 // ── Notifications (sent by functions/notify.js) ──
 self.addEventListener("push", (e) => {
   const { title, body, planId, view } = (e.data?.json() || {}).data || {};
-  // What to open: an idea or event ("abc"), its comments ("comments:abc"), or a wall post ("wall:abc").
+  // What to open: an idea or event ("abc"), its comments ("comments:abc"), its photos ("album:abc"), or a wall post ("wall:abc").
   const target = planId && view ? `${view}:${planId}` : planId;
   // iPhones require every push to show something.
   e.waitUntil(self.registration.showNotification(title || "This Is Nice Social Club", {

@@ -27,26 +27,36 @@ export const planChanged = onDocumentWritten("plans/{planId}", async (event) => 
   await send(db, getMessaging(), planMessages(event.params.planId, before, after, members));
 });
 
-// Comments on ideas and events, and replies on the wall.
-const onComment = (kind) => onDocumentWritten(`${kind}/{id}/comments/{commentId}`, async (event) => {
+// Comments on ideas and events, under albums, and replies on the wall. Keeps
+// a count on the post, plus the last few words for the wall and albums, so the
+// app can show them without loading every comment.
+const TALK = {
+  plans: { path: "plans/{id}/comments/{commentId}", summary: (n) => ({ comments: n }) },
+  album: { path: "plans/{id}/album/{commentId}", summary: (n, latest) => ({ albumComments: n, albumLatest: latest }) },
+  wall: { path: "wall/{id}/comments/{commentId}", summary: (n, latest) => ({ comments: n, latest }) }
+};
+const onComment = (kind) => onDocumentWritten(TALK[kind].path, async (event) => {
   const { before, after } = event.data;
   if (before.exists && after.exists) return;
-  const post = db.doc(`${kind}/${event.params.id}`);
-  // Counting again each time can't drift, even if Firebase runs this twice.
+  const comments = db.collection(event.document.split("/").slice(0, 3).join("/"));
+  const post = comments.parent;
   try {
+    // Counting again each time can't drift, even if Firebase runs this twice.
     await db.runTransaction(async (t) => {
-      const n = (await t.get(post.collection("comments").count())).data().count;
-      t.update(post, { comments: n });
+      const n = (await t.get(comments.count())).data().count;
+      const last = await t.get(comments.orderBy("at", "desc").limit(2));
+      const latest = last.docs.reverse().map((d) => ({ by: d.get("by"), text: d.get("text").slice(0, 200) }));
+      t.update(post, TALK[kind].summary(n, latest));
     });
-  }
-  catch (e) { if (e.code === 5) return; throw e; }   // the post itself was deleted
+  } catch (e) { if (e.code === 5) return; throw e; }   // the post itself was deleted
   if (!after.exists) return;
   const comment = after.data();
-  const answered = comment.to ? (await post.collection("comments").doc(comment.to).get()).data() : null;
+  const answered = comment.to ? (await comments.doc(comment.to).get()).data() : null;
   const messages = commentMessages(kind, post.id, (await post.get()).data(), comment, answered, await loadMembers(db));
   await send(db, getMessaging(), messages);
 });
 export const planComment = onComment("plans");
+export const albumComment = onComment("album");
 export const wallComment = onComment("wall");
 
 export const everyHour = onSchedule({ schedule: "every hour", timeZone: "America/Los_Angeles" }, async () => {

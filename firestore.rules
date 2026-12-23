@@ -134,6 +134,20 @@ service cloud.firestore {
           && d.durationMins is int && d.durationMins > 0 && d.durationMins <= 1440
           && d.location is string && d.location.size() <= 120;
       }
+      // Posted with a few dates to vote on. Only the poster's own votes so far.
+      function validPoll(d) {
+        return d.options is list && d.options.size() >= 2 && d.options.size() <= 6
+          && d.votes.keys().hasOnly([request.auth.uid])
+          && d.durationMins is int && d.durationMins > 0 && d.durationMins <= 1440
+          && d.location is string && d.location.size() <= 120;
+      }
+      function validPlace(d) {
+        return d.get('location', '') is string && d.get('location', '').size() <= 120;
+      }
+      // The name of a drawing, or a small photo.
+      function validPic(d) {
+        return !('pic' in d) || (d.pic is string && d.pic.size() <= 90000);
+      }
       // Repeating events: one post for the whole series.
       function isSeries(d) {
         return d.get('repeat', 'none') in ['weekly', 'biweekly', 'monthly', 'monthlydate'];
@@ -174,6 +188,8 @@ service cloud.firestore {
 
       allow create: if isMember()
         && validPost(request.resource.data)
+        && validPic(request.resource.data)
+        && validPlace(request.resource.data)
         && validRepeat(request.resource.data)
         && validActiveUntil(request.resource.data)
         && request.resource.data.createdBy == request.auth.uid
@@ -183,12 +199,18 @@ service cloud.firestore {
           // An idea
           (request.resource.data.status == 'idea'
             && request.resource.data.keys().hasOnly(['title', 'details', 'when', 'minPeople', 'status',
-                 'createdBy', 'createdAt', 'interested', 'audience', 'visibleTo', 'activeUntil', 'repeat']))
+                 'createdBy', 'createdAt', 'interested', 'audience', 'visibleTo', 'activeUntil', 'repeat', 'pic', 'location']))
+          // Dates to vote on
+          || (request.resource.data.status == 'polling'
+            && request.resource.data.keys().hasOnly(['title', 'details', 'when', 'minPeople', 'status',
+                 'createdBy', 'createdAt', 'interested', 'audience', 'visibleTo', 'activeUntil', 'pic',
+                 'options', 'votes', 'durationMins', 'location'])
+            && validPoll(request.resource.data))
           // An event with a set time
           || (request.resource.data.status == 'scheduled'
             && request.resource.data.keys().hasOnly(['title', 'details', 'when', 'minPeople', 'status',
                  'createdBy', 'createdAt', 'interested', 'audience', 'visibleTo',
-                 'startAt', 'durationMins', 'location', 'activeUntil', 'repeat'])
+                 'startAt', 'durationMins', 'location', 'activeUntil', 'repeat', 'pic'])
             && validEvent(request.resource.data))
         );
 
@@ -197,6 +219,9 @@ service cloud.firestore {
         (onlyChanged(['interested', 'declined']) && answering())
         // Voting on poll times: only your own votes.
         || (onlyChanged(['votes']) && votingOnlyForMe())
+        // "This is nice" on the album: only your own.
+        || (onlyChanged(['nice']) && resource.data.status == 'scheduled'
+            && onlyMeChanged(resource.data.get('nice', []), request.resource.data.nice))
         // Skipping one date of a repeating event: only for yourself.
         || (onlyChanged(['skips']) && skippingOnlyForMe())
         // The creator plans it: sets times, location, length, locks a time.
@@ -208,8 +233,9 @@ service cloud.firestore {
         || (isCreator()
             && onlyChanged(['title', 'details', 'when', 'minPeople', 'startAt', 'durationMins', 'location',
                  'audience', 'visibleTo', 'interested', 'activeUntil',
-                 'repeat', 'skipDates', 'until'])
+                 'repeat', 'skipDates', 'until', 'pic'])
             && validPost(request.resource.data)
+            && validPic(request.resource.data)
             && validRepeat(request.resource.data)
             && validActiveUntil(request.resource.data)
             && (request.resource.data.status != 'scheduled' || validEvent(request.resource.data))
@@ -222,10 +248,11 @@ service cloud.firestore {
         return get(/databases/$(database)/documents/plans/$(planId)).data;
       }
 
-      match /comments/{commentId} {
-        allow read: if isMember() && canSee(plan());
-        allow create: if isMember() && canSee(plan()) && validComment(request.resource.data);
-        allow delete: if isMember()
+      // "comments" are about the plan, "album" ones are under its photos.
+      match /{kind}/{commentId} {
+        allow read: if kind in ['comments', 'album'] && isMember() && canSee(plan());
+        allow create: if kind in ['comments', 'album'] && isMember() && canSee(plan()) && validComment(request.resource.data);
+        allow delete: if kind in ['comments', 'album'] && isMember()
           && (resource.data.by == request.auth.uid || plan().createdBy == request.auth.uid);
       }
 

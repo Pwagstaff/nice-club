@@ -12,7 +12,7 @@ const {
 const {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   doc, getDoc, setDoc, updateDoc, deleteDoc, addDoc, collection, query, where,
-  onSnapshot, serverTimestamp, arrayUnion, arrayRemove, getDocs, orderBy, limit, startAfter,
+  onSnapshot, serverTimestamp, arrayUnion, arrayRemove, getDocs, getCountFromServer, orderBy, limit, startAfter,
   runTransaction
 } = await import(`https://www.gstatic.com/firebasejs/${V}/firebase-firestore.js`);
 
@@ -46,8 +46,9 @@ export function createBackend(config, pushKey) {
     const data = d.data({ serverTimestamps: "estimate" });
     return { id: d.id, ...data, at: toMillis(data.at) };
   };
-  // Comments sit under what they're about. kind: "plans" or "wall".
-  const commentsCol = (kind, id) => collection(db, kind, id, "comments");
+  // Comments sit under what they're about. kind: "plans", "wall", or "album"
+  // (under an event's photos).
+  const commentsCol = (kind, id) => (kind === "album" ? collection(db, "plans", id, "album") : collection(db, kind, id, "comments"));
   async function deleteComments(kind, id) {
     const all = await getDocs(commentsCol(kind, id));
     await Promise.all(all.docs.map((d) => deleteDoc(d.ref)));
@@ -176,10 +177,21 @@ export function createBackend(config, pushKey) {
         });
       }
     },
-    async createPlan(uid, { title, details, when, activeUntil, minPeople, audience, visibleTo, repeat }) {
-      await addDoc(collection(db, "plans"), {
-        title, details, when, minPeople, audience, visibleTo,
+    async createPlan(uid, { title, details, when, activeUntil, minPeople, audience, visibleTo, repeat, location, pic }) {
+      await addDoc(plansCol, {
+        title, details, when, minPeople, audience, visibleTo, location, pic,
         status: "idea", activeUntil, ...(isSeries(repeat) ? { repeat } : {}),
+        createdBy: uid,
+        createdAt: serverTimestamp(),
+        interested: [uid]
+      });
+    },
+    // Dates to vote on. The poster can make all of them.
+    async createPoll(uid, { title, details, options, durationMins, location, audience, visibleTo, pic }) {
+      await addDoc(plansCol, {
+        title, details, options, durationMins, location, audience, visibleTo, pic,
+        when: "", minPeople: 2,
+        status: "polling", activeUntil: OPEN, votes: { [uid]: options.map((o) => o.id) },
         createdBy: uid,
         createdAt: serverTimestamp(),
         interested: [uid]
@@ -190,9 +202,9 @@ export function createBackend(config, pushKey) {
       await updateDoc(doc(db, "plans", planId), { when, activeUntil });
     },
     // An event posted directly, without starting as an idea.
-    async createEvent(uid, { title, details, startAt, durationMins, location, audience, visibleTo, repeat }) {
-      await addDoc(collection(db, "plans"), {
-        title, details, startAt, durationMins, location, audience, visibleTo,
+    async createEvent(uid, { title, details, startAt, durationMins, location, audience, visibleTo, repeat, pic }) {
+      await addDoc(plansCol, {
+        title, details, startAt, durationMins, location, audience, visibleTo, pic,
         when: "", minPeople: 2,
         status: "scheduled", activeUntil: endsAt(startAt, durationMins, repeat), ...(isSeries(repeat) ? { repeat } : {}),
         createdBy: uid,
@@ -201,8 +213,8 @@ export function createBackend(config, pushKey) {
       });
     },
     // dropped: people who were going but are no longer invited.
-    async editEvent(planId, { title, details, startAt, durationMins, location, audience, visibleTo, repeat }, dropped) {
-      const data = { title, details, startAt, durationMins, location, audience, visibleTo,
+    async editEvent(planId, { title, details, startAt, durationMins, location, audience, visibleTo, repeat, pic }, dropped) {
+      const data = { title, details, startAt, durationMins, location, audience, visibleTo, ...(pic ? { pic } : {}),
         activeUntil: endsAt(startAt, durationMins, repeat), ...(repeat ? { repeat } : {}) };
       if (dropped.length) data.interested = arrayRemove(...dropped);
       await updateDoc(doc(db, "plans", planId), data);
@@ -246,6 +258,7 @@ export function createBackend(config, pushKey) {
       const photos = await getDocs(collection(db, "plans", planId, "photos"));
       for (const d of photos.docs) await deletePhoto(planId, d.id);
       await deleteComments("plans", planId);
+      await deleteComments("album", planId);
       await deleteDoc(doc(db, "plans", planId));
     },
 
@@ -255,9 +268,14 @@ export function createBackend(config, pushKey) {
       catch (e) { if (e.code === "permission-denied") return null; throw e; }
     },
 
+    // Follow one plan that isn't in the live list, such as a past event.
+    watchPlan(planId, cb) {
+      return onSnapshot(doc(db, "plans", planId), (s) => { if (s.exists()) cb(planFrom(s)); }, () => { /* no longer for me */ });
+    },
+
     // ── Comments, on ideas, events and wall posts ──
     // The newest "max", newest first. How many there are is kept on the post
-    // itself (its "comments" number) by the functions.
+    // itself (its "comments" or "albumComments" number) by the functions.
     watchComments(kind, id, max, cb, onError) {
       return onSnapshot(query(commentsCol(kind, id), orderBy("at", "desc"), limit(max)),
         (s) => cb(s.docs.map(wordsFrom)), onError);
@@ -267,7 +285,7 @@ export function createBackend(config, pushKey) {
       await addDoc(commentsCol(kind, id), { by: uid, at: serverTimestamp(), text, ...reply });
     },
     async deleteComment(kind, id, commentId) {
-      await deleteDoc(doc(db, kind, id, "comments", commentId));
+      await deleteDoc(doc(commentsCol(kind, id), commentId));
     },
 
     // ── The wall ──
@@ -327,6 +345,16 @@ export function createBackend(config, pushKey) {
     },
 
     // ── Photo albums ──
+    // The newest few photos and how many there are, for the list of albums.
+    async albumCover(planId) {
+      const photos = collection(db, "plans", planId, "photos");
+      const [count, s] = await Promise.all([getCountFromServer(photos), getDocs(query(photos, orderBy("at", "desc"), limit(3)))]);
+      return { n: count.data().count, thumbs: s.docs.map((d) => d.data().thumb) };
+    },
+    // "This is nice"
+    async setNice(uid, planId, on) {
+      await updateDoc(doc(db, "plans", planId), { nice: on ? arrayUnion(uid) : arrayRemove(uid) });
+    },
     watchPhotos(planId, max, cb, onError) {
       return onSnapshot(query(collection(db, "plans", planId, "photos"), orderBy("at", "desc"), limit(max)),
         (s) => cb(s.docs.map((d) => ({ id: d.id, ...d.data({ serverTimestamps: "estimate" }) }))), onError);

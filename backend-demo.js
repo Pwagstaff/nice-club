@@ -59,10 +59,11 @@ function seed() {
       { id: "p7", title: "Pumpkin carving", details: "",
         when: "This weekend", minPeople: 3, status: "scheduled", audience: "everyone", visibleTo: ["m3"],
         createdBy: "m3", createdAt: now - 20 * 24 * h, interested: ["m3", "m1", "m6", "m4"],
-        startAt: at(-14, 16), durationMins: 180, location: "Priya's place", options: [], votes: {} }
+        startAt: at(-14, 16), durationMins: 180, location: "Priya's place", options: [], votes: {}, nice: ["m1", "m6"] }
     ],
     wall: [
       { id: "w1", by: "m5", at: now - 3 * h, audience: "everyone", visibleTo: ["m5"], comments: 2,
+        latest: [{ by: "m2", text: "I've got a 6-foot one. Come by any time." }, { by: "m5", text: "You're the best. Saturday morning?" }],
         text: "Anyone have a ladder I could borrow this weekend? I'll pay you in cookies." },
       { id: "w2", by: "m3", at: now - 2 * 24 * h, audience: "everyone", visibleTo: ["m3"], comments: 0,
         text: "The new noodle place on Division is so good. Go hungry." }
@@ -119,9 +120,13 @@ export function createBackend() {
   const talkWatchers = new Set();
   const emitTalk = () => { save(); talkWatchers.forEach((send) => send()); };
   const watchTalk = (send) => { talkWatchers.add(send); setTimeout(send, 0); return () => talkWatchers.delete(send); };
+  // An album's comments are kept apart from the ones on its event.
+  const talkId = (kind, id) => (kind === "album" ? `album:${id}` : id);
   const recount = (id) => {
-    const post = state.plans.find((x) => x.id === id) || state.wall.find((x) => x.id === id);
-    if (post) post.comments = (state.comments[id] || []).length;
+    const album = id.startsWith("album:");
+    const post = state.plans.find((x) => x.id === id.replace("album:", "")) || state.wall.find((x) => x.id === id);
+    const all = state.comments[id] || [], latest = all.slice(0, 2).reverse().map(({ by, text }) => ({ by, text }));
+    if (post) Object.assign(post, album ? { albumComments: all.length, albumLatest: latest } : { comments: all.length, latest });
     emit(); emitTalk();
   };
   const plan = (id) => state.plans.find((x) => x.id === id);
@@ -164,23 +169,29 @@ export function createBackend() {
       return { plans: copy(state.plans.filter((p) => canSee(p, uid) && isPast(p))), next: null };
     },
     async upgradeMyPlans() {},
-    async createPlan(uid, { title, details, when, activeUntil, minPeople, audience, visibleTo, repeat }) {
+    async createPlan(uid, { title, details, when, activeUntil, minPeople, audience, visibleTo, repeat, location, pic }) {
       await wait();
-      state.plans.push({ id: "p" + Date.now(), title, details, when, activeUntil, minPeople, audience, visibleTo, repeat,
+      state.plans.push({ id: "p" + Date.now(), title, details, when, activeUntil, minPeople, audience, visibleTo, repeat, location, pic,
         status: "idea", createdBy: uid, createdAt: Date.now(), interested: [uid] });
       emit();
     },
-    async reviveIdea(planId, { when, activeUntil }) { Object.assign(plan(planId), { when, activeUntil }); emit(); },
-    async createEvent(uid, { title, details, startAt, durationMins, location, audience, visibleTo, repeat }) {
+    async createPoll(uid, data) {
       await wait();
-      state.plans.push({ id: "p" + Date.now(), title, details, when: "", minPeople: 2, audience, visibleTo, repeat,
+      state.plans.push({ id: "p" + Date.now(), when: "", minPeople: 2, ...data, status: "polling",
+        votes: { [uid]: data.options.map((o) => o.id) }, createdBy: uid, createdAt: Date.now(), interested: [uid] });
+      emit();
+    },
+    async reviveIdea(planId, { when, activeUntil }) { Object.assign(plan(planId), { when, activeUntil }); emit(); },
+    async createEvent(uid, { title, details, startAt, durationMins, location, audience, visibleTo, repeat, pic }) {
+      await wait();
+      state.plans.push({ id: "p" + Date.now(), title, details, when: "", minPeople: 2, audience, visibleTo, repeat, pic,
         status: "scheduled", startAt, durationMins, location, options: [], votes: {},
         createdBy: uid, createdAt: Date.now(), interested: [uid] });
       emit();
     },
-    async editEvent(planId, { title, details, startAt, durationMins, location, audience, visibleTo, repeat }, dropped) {
+    async editEvent(planId, { title, details, startAt, durationMins, location, audience, visibleTo, repeat, pic }, dropped) {
       const p = plan(planId); if (!p) return;
-      Object.assign(p, { title, details, startAt, durationMins, location, audience, visibleTo, ...(repeat ? { repeat } : {}) });
+      Object.assign(p, { title, details, startAt, durationMins, location, audience, visibleTo, ...(repeat ? { repeat } : {}), ...(pic ? { pic } : {}) });
       p.interested = p.interested.filter((u) => !dropped.includes(u));
       emit();
     },
@@ -214,14 +225,17 @@ export function createBackend() {
     async endSeries(planId) { plan(planId).until = Date.now(); emit(); },
     async deletePlan(planId) { delete state.comments[planId]; state.plans = state.plans.filter((x) => x.id !== planId); emit(); },
 
+    watchPlan: (planId, cb) => watchTalk(() => { if (plan(planId)) cb(copy(plan(planId))); }),
     async getPlan(planId) { return plan(planId) ? copy(plan(planId)) : null; },
 
-    watchComments: (kind, id, max, cb) => watchTalk(() => cb(copy((state.comments[id] || []).slice(0, max)))),
+    watchComments: (kind, id, max, cb) => watchTalk(() => cb(copy((state.comments[talkId(kind, id)] || []).slice(0, max)))),
     async addComment(uid, kind, id, text, reply) {
+      id = talkId(kind, id);
       (state.comments[id] ||= []).unshift({ id: "c" + Date.now(), by: uid, at: Date.now(), text, ...reply });
       recount(id);
     },
     async deleteComment(kind, id, commentId) {
+      id = talkId(kind, id);
       state.comments[id] = state.comments[id].filter((c) => c.id !== commentId);
       recount(id);
     },
@@ -244,6 +258,16 @@ export function createBackend() {
     watchReminders(uid, cb) { reminderWatcher = cb; setTimeout(() => cb(new Set(reminders)), 0); return () => { reminderWatcher = null; }; },
     async setReminder(uid, planId, on) { reminders[on ? "add" : "delete"](planId); reminderWatcher?.(new Set(reminders)); },
 
+    async albumCover(planId) {
+      await wait();
+      const all = photos[planId] || [];
+      return { n: all.length, thumbs: all.slice(0, 3).map((x) => x.thumb) };
+    },
+    async setNice(uid, planId, on) {
+      const p = plan(planId);
+      p.nice = (p.nice || []).filter((u) => u !== uid).concat(on ? uid : []);
+      emit(); emitTalk();
+    },
     watchPhotos(planId, max, cb) {
       const w = { planId, max, cb };
       photoWatchers.add(w); setTimeout(emitPhotos, 0);
