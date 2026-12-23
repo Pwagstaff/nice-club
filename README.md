@@ -6,9 +6,10 @@ A small app for a friend group: post an idea → friends tap **I'm in** → pick
 - **Three looks:** Shoebox, Trailhead and Rec League. Everyone picks their own with the palette button; it's saved on that phone
 - Sign in, then join with a personal invite, or ask to join and wait for the owner to say yes
 - **People page** (owner only, under your profile picture): approve or turn down requests, text personal invites that work once, remove people or let them back in, and look at reports
+- **Ideas for the app:** anyone can send the owner a feature request from their profile page
 - **Report** a comment, photo, Wall post, idea or event. Only the owner sees it, with a copy of what was reported, and can remove it or keep it
 - Post ideas with a rough "when" or a certain date (time optional), and how many people it takes
-- **Choose who sees it:** everyone in the club, or specific people. People who aren't picked never see the idea.
+- **Choose who sees it:** everyone in the club, or specific people. People who aren't picked never see the idea. "Everyone" means everyone who's in the club when it's posted: people who join later don't see it unless the poster taps "Add new members". Same for the Wall
 - **Private saved groups** ("Hiking crew") to pick people quickly. Only you can see your groups.
 - **Pick a time:** whoever posted the idea adds one time to schedule it, or several to run a quick poll. Friends tick the times that work, and the poster picks one. **Vote on dates** in Post starts with the poll right away
 - **Post an event** directly when the plan is already set, with the same choice of who sees it
@@ -40,7 +41,7 @@ To get it running, follow **SETUP.md**. Already set it up? Re-paste `firestore.r
 | `firestore.rules` | Security rules: who can read and change what. Paste into the Firebase console. |
 | `functions/` | Runs on Firebase and sends the notifications. `notify.js` decides who hears what. `repeat.js` works out repeating dates and is also used by the app. |
 | `deploy.sh`, `firebase.json`, `.firebaserc`, `firestore.indexes.json` | Send the rules, indexes and functions to Firebase in one step |
-| `set-owner.mjs` | Run by `deploy.sh`: asks once who runs the club |
+| `prepare.mjs` | Run by `deploy.sh`: asks once who runs the club, and once lists today's members on earlier "Everyone" posts |
 | `storage.rules` | Security rules for photo files. Paste into the Firebase console under Storage. |
 | `manifest.webmanifest`, `sw.js`, `icons/` | Let people install it on their home screen and open it offline |
 
@@ -51,12 +52,14 @@ settings/admin                   { uids }                        ← who runs th
 members/{uid}                    { name, joinedAt, invite }      ← invite: the personal code they used, if any
 requests/{uid}                   { name, email, verified, at }   ← asking to join; the owner sees these
 invites/{code}                   { name, by, at, expires, usedBy, usedAt }  ← each works once, for 30 days
+suggestions/{id}                 { by, at, text }                ← ideas for the app; only the owner reads them
+settings/setup                   { grandfathered }               ← prepare.mjs already listed members on earlier posts
 removed/{uid}                    { name, at }                    ← can't join or ask again until the owner lets them
 reports/{uid}_{item}             { kind, post, item, by, text or thumb, from, at, decision }  ← decision "remove": functions/ takes it down
 members/{uid}/groups/{groupId}   { name, memberIds[] }           ← private to that member
 plans/{planId}                   { title, details, when, minPeople,
                                    audience: "everyone" | "people",
-                                   visibleTo: [uids]  (always includes the poster),
+                                   visibleTo: [uids]  (everyone who can see it; for "everyone", the members at the time),
                                    status: "idea" | "polling" | "scheduled",
                                    createdBy, createdAt, interested: [uids], declined: [uids],
                                    options: [{ id, startAt }], votes: { uid: [optionIds] },

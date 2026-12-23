@@ -3,7 +3,8 @@
 //  2. Once an hour, send "Remind me" reminders and let posters know about ideas
 //     whose time passed.
 //  3. When someone comments, tell whoever it's for and keep the comment count.
-//  4. Tell the owner when someone asks to join, joins or reports something.
+//  4. Tell the owner when someone asks to join, joins, reports
+//     something or has an idea for the app.
 //     Tidy up after someone is removed, and take down what the owner removes.
 // What gets said, and to whom, is worked out in notify.js.
 
@@ -14,16 +15,27 @@ import { getMessaging } from "firebase-admin/messaging";
 import { setGlobalOptions } from "firebase-functions/v2";
 import { onDocumentWritten, onDocumentCreated, onDocumentDeleted } from "firebase-functions/v2/firestore";
 import { onSchedule } from "firebase-functions/v2/scheduler";
-import { planMessages, commentMessages, doorMessages, reportMessages, loadMembers, send, hourly } from "./notify.js";
+import { planMessages, commentMessages, doorMessages, reportMessages, suggestionMessages, loadMembers, send, hourly } from "./notify.js";
 
 initializeApp();
 const db = getFirestore();
 // maxInstances keeps a runaway loop from running up a bill.
 setGlobalOptions({ region: "us-west1", maxInstances: 2, memory: "256MiB" });
 
+// "Everyone" is written out as everyone in the club when it's posted, so people
+// who join later don't see it. The app does that; this fills in anyone it missed,
+// such as when it was left open since before that was the rule.
+async function fillEveryone(ref, post) {
+  if (post.audience !== "everyone") return;
+  const missing = [...(await loadMembers(db)).keys()].filter((uid) => !post.visibleTo.includes(uid));
+  if (missing.length) await ref.update({ visibleTo: FieldValue.arrayUnion(...missing) }).catch((e) => { if (e.code !== 5) throw e; });
+}
+export const wallPosted = onDocumentCreated("wall/{postId}", (event) => fillEveryone(event.data.ref, event.data.data()));
+
 export const planChanged = onDocumentWritten("plans/{planId}", async (event) => {
   const before = event.data.before.exists ? event.data.before.data() : null;
   const after = event.data.after.exists ? event.data.after.data() : null;
+  if (!before && after) await fillEveryone(event.data.after.ref, after);
   // Most writes are "I'm in" taps and votes: skip those before reading anything.
   if (!planMessages(event.params.planId, before, after, null).length) return;
   const members = await loadMembers(db);
@@ -77,9 +89,13 @@ export const memberRemoved = onDocumentDeleted("members/{uid}", async (event) =>
   const now = Date.now(), plans = db.collection("plans");
   for (const list of ["interested", "visibleTo"]) {
     const found = await plans.where(list, "array-contains", uid).get();
-    await Promise.all(found.docs.filter((d) => d.get("createdBy") !== uid && !(d.get("activeUntil") < now))
+    await Promise.all(found.docs.filter((d) => d.get("createdBy") !== uid && (list === "interested" || d.get("audience") === "people") && !(d.get("activeUntil") < now))
       .map((d) => d.ref.update({ [list]: FieldValue.arrayRemove(uid) })));
   }
+});
+
+export const suggested = onDocumentCreated("suggestions/{id}", async (event) => {
+  await send(db, getMessaging(), suggestionMessages(event.params.id, event.data.data(), await loadOwners(), await loadMembers(db)));
 });
 
 // Reports. The security rules only let the owner decide to remove something.

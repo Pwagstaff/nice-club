@@ -54,10 +54,8 @@ export function createBackend(config, pushKey) {
     const all = await getDocs(commentsCol(kind, id));
     await Promise.all(all.docs.map((d) => deleteDoc(d.ref)));
   }
-  // Ideas for everyone, plus ideas shared with me. Always asked as two questions.
-  const feeds = (uid) => [where("audience", "==", "everyone"), where("visibleTo", "array-contains", uid)];
-  // Version 13's rules only answer the second one, which by then has everything.
-  const retired = (i, e) => i === 0 && e.code === "permission-denied";
+  // What I'm allowed to see. "Everyone" posts list the people who were members then.
+  const forMe = (uid) => where("visibleTo", "array-contains", uid);
 
   // Photo files live in Firebase Storage, loaded only when an album needs it.
   let storageKit;
@@ -139,14 +137,18 @@ export function createBackend(config, pushKey) {
       await setDoc(doc(db, "reports", `${uid}_${what.item}`), { ...what, from: uid, at: serverTimestamp(), ...(remove ? { decision: "remove" } : {}) });
     },
 
+    async suggest(uid, text) {
+      await addDoc(collection(db, "suggestions"), { by: uid, at: serverTimestamp(), text });
+    },
+
     // ── Running the club (only the owner is allowed to) ──
     async getOwners() {
       const s = await getDoc(doc(db, "settings", "admin"));
       return s.exists() ? s.data().uids : [];
     },
-    // Calls back with requests, reports, open invites and removed people, newest first.
+    // Calls back with requests, reports, feature requests, open invites and removed people, newest first.
     watchPeople(cb, onError) {
-      const lists = { requests: [], reports: [], invites: [], removed: [] };
+      const lists = { requests: [], reports: [], suggestions: [], invites: [], removed: [] };
       const stops = Object.keys(lists).map((name) => onSnapshot(query(collection(db, name), orderBy("at", "desc")), (s) => {
         lists[name] = s.docs.map(wordsFrom);
         cb({ ...lists, reports: lists.reports.filter((r) => !r.decision), invites: lists.invites.filter((i) => !i.usedBy).map((i) => ({ ...i, expires: toMillis(i.expires) })) });
@@ -155,6 +157,9 @@ export function createBackend(config, pushKey) {
     },
     async createInvite(uid, code, name) {
       await setDoc(doc(db, "invites", code), { name, by: uid, at: serverTimestamp(), expires: new Date(Date.now() + INVITE_DAYS * 86400000) });
+    },
+    async clearSuggestion(id) {
+      await deleteDoc(doc(db, "suggestions", id));
     },
     async cancelInvite(code) {
       await deleteDoc(doc(db, "invites", code));
@@ -209,46 +214,27 @@ export function createBackend(config, pushKey) {
     // ── Plans (idea → poll → scheduled event) ──
     // Only current ones: ideas, polls, and events that haven't ended.
     watchPlans(uid, cb, onError) {
-      const now = Date.now();
-      const parts = [[], []], stops = [];
-      const send = () => {
-        const byId = new Map(parts.flat().map((p) => [p.id, p]));
-        cb([...byId.values()].sort((x, y) => y.createdAt - x.createdAt));
+      let stop;
+      const listen = (q, onFail) => {
+        stop = onSnapshot(q, (s) => cb(s.docs.map(planFrom).sort((x, y) => y.createdAt - x.createdAt)), onFail);
       };
-      feeds(uid).forEach((feed, i) => {
-        const listen = (q, onFail) => {
-          stops[i] = onSnapshot(q, (s) => { parts[i] = s.docs.map(planFrom); send(); }, onFail);
-        };
-        listen(query(plansCol, feed, where("activeUntil", ">=", now), orderBy("activeUntil", "desc")), (e) => {
-          // The index from SETUP.md isn't ready yet: load everything instead.
-          if (e.code === "failed-precondition") listen(query(plansCol, feed), onError);
-          else if (retired(i, e)) { parts[i] = []; send(); }
-          else onError(e);
-        });
+      listen(query(plansCol, forMe(uid), where("activeUntil", ">=", Date.now()), orderBy("activeUntil", "desc")), (e) => {
+        // The index from SETUP.md isn't ready yet: load everything instead.
+        if (e.code === "failed-precondition") listen(query(plansCol, forMe(uid)), onError);
+        else onError(e);
       });
-      return () => stops.forEach((stop) => stop());
+      return () => stop();
     },
     // Past events and old ideas, newest first, a page at a time. Pass back "next" to get more.
     async loadPastPlans(uid, next) {
-      const from = next || { before: Date.now(), last: [null, null], done: [false, false] };
-      const page = { before: from.before, last: [...from.last], done: [...from.done] };
-      const plans = new Map();
-      await Promise.all(feeds(uid).map(async (feed, i) => {
-        if (from.done[i]) return;
-        const s = await getDocs(query(plansCol, feed, where("activeUntil", "<", from.before),
-          orderBy("activeUntil", "desc"), ...(from.last[i] ? [startAfter(from.last[i])] : []), limit(PAST_PAGE))).catch((e) => {
-          if (retired(i, e)) return { docs: [], size: 0 };
-          throw e;
-        });
-        s.docs.forEach((d) => plans.set(d.id, planFrom(d)));
-        page.done[i] = s.size < PAST_PAGE;
-        if (s.size) page.last[i] = s.docs[s.size - 1];
-      }));
-      return { plans: [...plans.values()], next: page.done.every(Boolean) ? null : page };
+      const from = next || { before: Date.now(), last: null };
+      const s = await getDocs(query(plansCol, forMe(uid), where("activeUntil", "<", from.before),
+        orderBy("activeUntil", "desc"), ...(from.last ? [startAfter(from.last)] : []), limit(PAST_PAGE)));
+      return { plans: s.docs.map(planFrom), next: s.size < PAST_PAGE ? null : { ...from, last: s.docs[s.size - 1] } };
     },
     // Posts made before activeUntil existed: fill it in on the ones I posted.
     async upgradeMyPlans(uid, ideaEnd) {
-      const s = await getDocs(query(plansCol, feeds(uid)[1]));
+      const s = await getDocs(query(plansCol, forMe(uid)));
       const old = s.docs.map(planFrom).filter((p) => p.createdBy === uid
         && (!p.activeUntil || (p.status === "idea" && p.activeUntil === OPEN)));
       for (const p of old) {
@@ -281,6 +267,10 @@ export function createBackend(config, pushKey) {
     // Give an old idea a new "when".
     async reviveIdea(planId, { when, activeUntil }) {
       await updateDoc(doc(db, "plans", planId), { when, activeUntil });
+    },
+    // Share an "Everyone" post with people who joined after it was posted.
+    async addPeople(planId, uids) {
+      await updateDoc(doc(db, "plans", planId), { visibleTo: arrayUnion(...uids) });
     },
     // An event posted directly, without starting as an idea.
     async createEvent(uid, { title, details, startAt, durationMins, location, audience, visibleTo, repeat, pic }) {
@@ -371,23 +361,16 @@ export function createBackend(config, pushKey) {
 
     // ── The wall ──
     watchWall(uid, max, cb, onError) {
-      const parts = [[], []], stops = [];
-      const send = () => {
-        const byId = new Map(parts.flat().map((p) => [p.id, p]));
-        cb([...byId.values()].sort((x, y) => y.at - x.at).slice(0, max));
+      let stop;
+      const listen = (q, onFail) => {
+        stop = onSnapshot(q, (s) => cb(s.docs.map(wordsFrom).sort((x, y) => y.at - x.at).slice(0, max)), onFail);
       };
-      feeds(uid).forEach((feed, i) => {
-        const listen = (q, onFail) => {
-          stops[i] = onSnapshot(q, (s) => { parts[i] = s.docs.map(wordsFrom); send(); }, onFail);
-        };
-        listen(query(wallCol, feed, orderBy("at", "desc"), limit(max)), (e) => {
-          // The index isn't ready yet: load everything instead.
-          if (e.code === "failed-precondition") listen(query(wallCol, feed), onError);
-          else if (retired(i, e)) { parts[i] = []; send(); }
-          else onError(e);
-        });
+      listen(query(wallCol, forMe(uid), orderBy("at", "desc"), limit(max)), (e) => {
+        // The index isn't ready yet: load everything instead.
+        if (e.code === "failed-precondition") listen(query(wallCol, forMe(uid)), onError);
+        else onError(e);
       });
-      return () => stops.forEach((stop) => stop());
+      return () => stop();
     },
     async getWallPost(postId) {
       try { const s = await getDoc(doc(db, "wall", postId)); return s.exists() ? wordsFrom(s) : null; }

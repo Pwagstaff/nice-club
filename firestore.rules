@@ -9,8 +9,9 @@ rules_version = '2';
 //    or asking to join and being let in by the owner.
 //  • The owner (listed in settings/admin, set by deploy.sh) can remove people.
 //    A removed account can't use an invite or ask again until the owner allows it.
-//  • An idea is either for "everyone" in the club, or only for the people
-//    listed in its visibleTo. Nobody else can read it at all.
+//  • Every idea, event and wall post lists who it's for in visibleTo. Nobody else
+//    can read it at all. "Everyone" means everyone who was in the club when it was
+//    posted: people who join later don't see it unless the poster adds them.
 //  • Each person's saved groups are private to them.
 //  • People can only change their own things (their "I'm in", their votes,
 //    their name). Only the person who posted an idea or event can edit,
@@ -44,7 +45,7 @@ service cloud.firestore {
 
     // For ideas, events and wall posts: is it for me?
     function canSee(data) {
-      return data.audience == 'everyone' || request.auth.uid in data.visibleTo;
+      return request.auth.uid in data.visibleTo;
     }
     // Comments and wall posts.
     function validWords(d) {
@@ -148,6 +149,14 @@ service cloud.firestore {
       allow update: if isOwner()
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['decision'])
         && request.resource.data.decision == 'remove';
+    }
+
+    // Ideas for the app itself. Only the owner reads them.
+    match /suggestions/{id} {
+      allow read, delete: if isOwner();
+      allow create: if isMember() && request.resource.data.keys().hasOnly(['by', 'at', 'text'])
+        && validWords(request.resource.data);
+      allow update: if false;
     }
 
     // Accounts that were removed or turned down.

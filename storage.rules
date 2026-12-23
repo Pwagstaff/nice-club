@@ -19,7 +19,7 @@ service firebase.storage {
       }
       allow get: if request.auth != null
         && firestore.exists(/databases/(default)/documents/members/$(request.auth.uid))
-        && (plan().audience == 'everyone' || request.auth.uid in plan().visibleTo);
+        && request.auth.uid in plan().visibleTo;
       allow create: if request.auth != null
         && request.resource.size < 1024 * 1024
         && request.resource.contentType == 'image/jpeg'

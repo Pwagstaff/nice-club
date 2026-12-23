@@ -14,9 +14,15 @@ echo "== 2 of 3: signing in to Firebase"
 $FB projects:list >/dev/null 2>&1 || $FB login --no-localhost || exit 1
 
 echo "== 3 of 3: sending everything to Firebase"
+# Has to come first: the new rules go by who's listed on each post.
+if ! node prepare.mjs posts; then
+  echo; echo "Stopped before changing anything: it couldn't read the database."
+  echo "If Google asks you to authorize Cloud Shell, say yes, then run the same command again."
+  exit 1
+fi
 if $FB deploy --only firestore,storage,functions; then
   # The first time, asks who runs the club.
-  if ! node set-owner.mjs; then
+  if ! node prepare.mjs owner; then
     echo; echo "Almost: everything was sent, but it couldn't save who runs the club."
     echo "If Google asks you to authorize Cloud Shell, say yes, then run the same command again."
     exit 1

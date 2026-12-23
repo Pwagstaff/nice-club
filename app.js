@@ -140,6 +140,8 @@ function meFirst(uids) {
 // Who a post is for. "Everyone" is written out as everyone in the club right now.
 const visibleFor = (d, old) => (d.audience === "people" ? [S.user.uid, ...d.picked]
   : old?.audience === "everyone" ? old.visibleTo : [...new Set([S.user.uid, ...Object.keys(S.members)])]);
+// Members who joined after an "Everyone" post, so they don't see it.
+const newSince = (p) => (p.audience === "everyone" ? otherMembers().filter((m) => !p.visibleTo.includes(m.uid)) : []);
 const otherMembers = () => Object.values(S.members)
   .filter((m) => m.uid !== S.user.uid)
   .sort((a, b) => a.name.localeCompare(b.name));
@@ -1017,7 +1019,7 @@ function audienceField(d) {
               <input class="input" id="group-name" maxlength="40" aria-label="Name for this group" placeholder="Name this list, e.g. Hiking crew">
               <button type="button" class="small-btn" data-sheet="save-group">Save as group</button></div>
               <p class="hint">Groups are private. Only you can see them.</p>` : ""}
-          </div>` : ""}
+          </div>` : `<p class="hint">Everyone in the club now. If someone joins later, you can add them.</p>`}
       </div>`;
 }
 
@@ -1311,6 +1313,18 @@ async function sendInvite(copy) {
   } catch (e) { sheetError(friendlyError(e)); buttons.forEach((b) => { b.disabled = false; }); }
 }
 
+let suggestDraft = "";
+function renderSuggestSheet() {
+  sheet.innerHTML = `
+    <form class="sheet" id="suggest-form" novalidate>
+      ${sheetHead("What would make this nicer?")}
+      <textarea class="input" name="text" maxlength="1000" rows="5" aria-label="Your idea" placeholder="A feature you'd like, or something that isn't working">${esc(suggestDraft)}</textarea>
+      <p class="hint">Only whoever runs the club sees this, with your name.</p>
+      <p class="error" id="sheet-error" hidden></p>
+      <button class="btn" type="submit">Send it</button>
+    </form>`;
+}
+
 function renderPeopleSheet() {
   if (!isOwner()) { sheet.innerHTML = ""; return sheet.close(); }
   removing = null;
@@ -1334,7 +1348,7 @@ const THINGS = { plan: "Idea or event", post: "Wall post", photo: "Photo", plans
 function drawPeople() {
   const todo = sheetKind === "people" && sheet.querySelector("#people-todo");
   if (!todo || !S.people) return;
-  const { requests, invites, removed } = S.people;
+  const { requests, invites, removed, suggestions } = S.people;
   const button = (act, id, label, more = "") => `<button type="button" class="small-btn ${more}" data-sheet="${act}" data-val="${esc(id)}">${label}</button>`;
   const link = (act, id, label) => `<button type="button" class="link-btn" data-sheet="${act}" data-val="${esc(id)}">${label}</button>`;
   // Two taps for anything that takes something away.
@@ -1352,6 +1366,7 @@ function drawPeople() {
   sheet.querySelector("#people-lists").innerHTML =
     (invites.length ? `<div><h4>Invites not used yet</h4>${invites.map((i) => row(i.name, i.expires < Date.now() ? "Ran out" : `Code ${showCode(i.id)} · ${timeAgo(i.at)}`,
       `${i.expires < Date.now() ? "" : link("resend-invite", i.id, "Text") + link("copy-again", i.id, "Copy")}${link("cancel-invite", i.id, "Cancel")}`)).join("")}</div>` : "")
+    + (suggestions.length ? `<div><h4>Ideas for the app</h4>${suggestions.map((x) => row(nameOf(x.by), `${esc(x.text)}<br>${timeAgo(x.at)}`, link("clear-idea", x.id, "Clear"))).join("")}</div>` : "")
     + `<div><h4>In the club</h4>${row(S.members[S.user.uid]?.name || "You", "You run the club", "")}${otherMembers().map((m) =>
       row(m.name, "", canRemove(m.uid) ? twice("remove-person", m.uid, "Remove", "Tap again to remove") : "")).join("")}</div>`
     + (removed.length ? `<div><h4>Can't come back without you</h4>${removed.map((r) => row(r.name, timeAgo(r.at), link("let-back", r.id, "Let back in"))).join("")}</div>` : "");
@@ -1376,6 +1391,7 @@ async function ownerTap(act, id, el) {
     if (act === "let-back") { const r = removed.find((x) => x.id === id); await api.letIn(id, r.name); toast(`${r.name} is back in`); }
     if (act === "remove-person") { const { name } = S.members[id]; await api.keepOut(id, name); toast(`${name} is out of the club`); }
     if (act === "cancel-invite") await api.cancelInvite(id);
+    if (act === "clear-idea") await api.clearSuggestion(id);
     if (act === "keep-it") await api.dismissReports(thing.ids);
     if (act === "remove-it") { await api.removeReported(thing.ids); toast("Removed. It takes a few seconds to disappear."); }
   } catch (e) { toast(friendlyError(e)); }
@@ -1392,6 +1408,8 @@ function renderProfileSheet() {
       <button class="btn" type="submit">Save name</button>
       ${isOwner() ? `<div class="group-row"><div><b>People</b><small>${toDo() ? `${toDo()} waiting for you` : "Invite, approve or remove people"}</small></div>
           <button type="button" class="small-btn ${toDo() ? "primary" : ""}" data-sheet="people">Open</button></div>` : ""}
+      <div class="group-row"><div><b>Got an idea for the app?</b><small>Ask for a feature, or say what isn't working</small></div>
+          <button type="button" class="small-btn" data-sheet="suggest">Tell us</button></div>
       ${NOTIFY_ON ? `<div class="group-row"><div><b>Notifications on this phone</b>
           <small>Invites, changes to plans you're in, comments and replies to you, and reminders you ask for</small></div>
           <button type="button" class="small-btn ${pushOn() ? "" : "primary"}" data-sheet="push">${pushOn() ? "Turn off" : "Turn on"}</button></div>` : ""}
@@ -1514,6 +1532,7 @@ function drawMore() {
   const tools = [
     series && p.status === "scheduled" && !over && button("dates", "See all dates"),
     p.status === "scheduled" && started(p) && photosButton(p),
+    mine && newSince(p).length && button("add-new", newSince(p).length === 1 ? `Add ${esc(newSince(p)[0].name)}, who's new` : `Add ${newSince(p).length} new members`),
     mine && p.status === "idea" && !over && !canPlan(p) && button("plan-it", "Pick a time now"),
     mine && p.status === "scheduled" && !over && button("edit-event", "Edit"),
     mine && (series && p.status === "scheduled" && !over ? `<button class="link-btn" data-action="dates" data-id="${esc(p.id)}">Cancel…</button>`
@@ -1524,7 +1543,7 @@ function drawMore() {
     <ul>${p.status === "polling" ? "" : fact("cal", p.status === "idea" ? esc(whenText(p)) : `${fmtDay(at)} · ${fmtTime(at)} to ${fmtTime(at + endOf(p) - p.startAt)}`)}
       ${series ? fact("loop", `${repeatLabel(p)}${p.status === "idea" ? ". Say you're in if you can come regularly." : ""}`) : ""}
       ${p.location ? fact("pin", esc(p.location)) : ""}
-      ${fact(p.audience === "everyone" ? "all" : "lock", p.audience === "everyone" ? "Everyone can see this" : `Only ${esc(listText(meFirst(p.visibleTo).map((u) => (u === S.user.uid ? "you" : nameOf(u)))))} can see this`)}</ul>
+      ${fact(p.audience === "everyone" ? "all" : "lock", p.audience === "everyone" ? `Everyone${newSince(p).length ? ` who was in the club when ${mine ? "you" : "they"} posted it` : ""} can see this` : `Only ${esc(listText(meFirst(p.visibleTo.filter((u) => S.members[u])).map((u) => (u === S.user.uid ? "you" : nameOf(u)))))} can see this`)}</ul>
     <p class="hint">Posted by ${mine ? "you" : esc(nameOf(p.createdBy))} ${timeAgo(p.createdAt)}</p>
     <div class="ppl">${people.map((u) => `<span class="${p.status === "scheduled" && skips(p, u) ? "skipping" : ""}">${face(u)}${esc(nameOf(u))}${p.status === "scheduled" && skips(p, u) ? "<small>skipping the next one</small>" : ""}</span>`).join("") || `<p class="hint">No one's in yet.</p>`}</div>
     ${cant.length ? `<p class="hint">Can't make it: ${esc(cant.map(nameOf).join(", "))}</p>` : ""}
@@ -1595,7 +1614,7 @@ function renderWallSheet() {
     <form class="sheet" id="wall-form" novalidate>
       ${sheetHead("Say something nice")}
       <textarea class="input" name="text" maxlength="1000" rows="4" aria-label="Your post" placeholder="Or anything, really">${esc(wallDraft)}</textarea>
-      <p class="hint">Everyone in the club can see this and reply.</p>
+      <p class="hint">Everyone in the club now can see this and reply. People who join later won't.</p>
       <p class="error" id="sheet-error" hidden></p>
       <button class="btn" type="submit">Post it</button>
     </form>`;
@@ -1675,7 +1694,7 @@ function renderInstallSheet() {
 
 const SHEETS = {
   post: renderPostSheet, event: renderEventSheet, plan: renderPlanSheet, revive: renderReviveSheet, dates: renderDatesSheet, day: renderDaySheet,
-  more: renderMoreSheet, talk: renderTalkSheet, wall: renderWallSheet, looks: renderLooksSheet, profile: renderProfileSheet, people: renderPeopleSheet, install: renderInstallSheet
+  more: renderMoreSheet, talk: renderTalkSheet, wall: renderWallSheet, looks: renderLooksSheet, profile: renderProfileSheet, people: renderPeopleSheet, suggest: renderSuggestSheet, install: renderInstallSheet
 };
 function openSheet(kind) {
   if (!["more", "talk"].includes(kind)) stopTalk();
@@ -1784,6 +1803,7 @@ sheet.addEventListener("click", async (e) => {
       break;
     }
     case "people": openSheet("people"); break;
+    case "suggest": openSheet("suggest"); break;
     case "send-invite": await sendInvite(false); break;
     case "copy-invite": await sendInvite(true); break;
     case "resend-invite": openMessages("", S.people.invites.find((x) => x.id === val)); break;
@@ -1802,7 +1822,7 @@ sheet.addEventListener("click", async (e) => {
       else { delete el.dataset.sure; el.textContent = reportWord(); }
       break;
     }
-    case "let-in": case "turn-down": case "remove-person": case "let-back": case "cancel-invite": case "remove-it": case "keep-it": case "see-it":
+    case "let-in": case "turn-down": case "remove-person": case "let-back": case "cancel-invite": case "clear-idea": case "remove-it": case "keep-it": case "see-it":
       await ownerTap(el.dataset.sheet, val, el); break;
     case "push":
       el.disabled = true;
@@ -1815,6 +1835,7 @@ sheet.addEventListener("click", async (e) => {
 
 sheet.addEventListener("input", (e) => {
   const t = e.target;
+  if (sheetKind === "suggest") suggestDraft = t.value;
   if (sheetKind === "people") inviteDraft[t.name] = t.value;
   if (sheetKind === "wall") wallDraft = t.value;
   if (t.form?.id === "talk-form") { t.style.height = "auto"; t.style.height = `${Math.min(t.scrollHeight + 3, 140)}px`; }
@@ -1929,6 +1950,13 @@ sheet.addEventListener("submit", async (e) => {
     } catch (ex) { sheetError(friendlyError(ex)); btn.disabled = false; }
   }
 
+  if (sheetKind === "suggest") {
+    const text = suggestDraft.trim();
+    if (!text) return sheetError("Write something first.");
+    btn.disabled = true;
+    try { await api.suggest(uid, text); suggestDraft = ""; sheet.close(); toast("Sent. Thank you!"); }
+    catch (ex) { sheetError(friendlyError(ex)); btn.disabled = false; }
+  }
   if (sheetKind === "profile") {
     const name = e.target.name.value.trim();
     if (!name) return;
@@ -2022,6 +2050,13 @@ async function onAction(e) {
       if (await report({ kind: "plan", post: id, item: id, by: p.createdBy, text: p.title }) && isOwner()) sheet.close();
       else drawMore();
       break;
+    case "add-new": {
+      const added = newSince(p);
+      el.disabled = true;
+      try { await api.addPeople(id, added.map((m) => m.uid)); toast(`${namesText(added.map((m) => m.uid))} can see it now`); }
+      catch (ex) { toast(friendlyError(ex)); el.disabled = false; }
+      break;
+    }
     case "people": openSheet("people"); break;
     case "delete-wall-post": {
       const post = el.dataset.post;

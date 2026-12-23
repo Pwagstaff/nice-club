@@ -2,7 +2,8 @@
 // in this browser's localStorage. Used automatically until firebase-config.js
 // is filled in, so you can try the app (and show friends) before setup.
 
-const KEY = "nice-club-demo-v2";
+const KEY = "nice-club-demo-v3";
+const CLUB = ["m1", "m2", "m3", "m4", "m5", "m6", "me"];
 
 // A date N days from today at a given hour (local time), in milliseconds.
 function at(daysFromNow, hour, minute = 0) {
@@ -20,6 +21,7 @@ function seed() {
     // Whoever tries the demo gets to run the club.
     requests: [{ id: "r1", name: "Taylor", email: "taylor@example.com", verified: true, at: now - h }],
     reports: [{ id: "m1_w9", kind: "post", post: "w9", item: "w9", by: "m2", text: "Selling my old couch, my car and my roommate's bike. DM for prices!!!", from: "m1", at: now - 2 * h }],
+    suggestions: [{ id: "s1", by: "m4", at: now - 20 * h, text: "A shared packing list for camping trips?" }],
     invites: [], removed: [],
     members: {
       m1: { uid: "m1", name: "Jess" },
@@ -32,13 +34,13 @@ function seed() {
     groups: {}, // uid → [{ id, name, memberIds }]
     plans: [
       { id: "p1", title: "Hike sometime this month?", details: "Thinking Multnomah Falls or Angel's Rest. Easy pace, coffee after.",
-        when: "This month", minPeople: 4, status: "idea", audience: "everyone", visibleTo: ["m1"],
+        when: "This month", minPeople: 4, status: "idea", audience: "everyone", visibleTo: [...CLUB],
         createdBy: "m1", createdAt: now - 5 * h, interested: ["m1", "m3", "m4"], comments: 3 },
       { id: "p2", title: "Board game night", details: "I'll bring Wingspan and snacks. Anyone want to host?",
-        when: "This weekend", minPeople: 3, status: "idea", audience: "everyone", visibleTo: ["m2"],
+        when: "This weekend", minPeople: 3, status: "idea", audience: "everyone", visibleTo: [...CLUB],
         createdBy: "m2", createdAt: now - 26 * h, interested: ["m2", "m5", "m1"] },
       { id: "p3", title: "Taco crawl on Alberta St", details: "",
-        when: "Sometime", minPeople: 4, status: "idea", audience: "everyone", visibleTo: ["m5"],
+        when: "Sometime", minPeople: 4, status: "idea", audience: "everyone", visibleTo: [...CLUB],
         createdBy: "m5", createdAt: now - 3 * 24 * h, interested: ["m5"] },
       // Shared with Marco and Priya only — you should NOT see this one.
       { id: "p4", title: "Secret birthday plan for Patrick", details: "Shh.",
@@ -52,25 +54,25 @@ function seed() {
         options: [{ id: "o1", startAt: at(11, 10) }, { id: "o2", startAt: at(18, 10) }, { id: "o3", startAt: at(25, 10) }],
         votes: { m1: ["o1", "o2"], m4: ["o2"] } },
       { id: "p6", title: "Trivia night", details: "Team name ideas welcome.",
-        when: "This week", minPeople: 3, status: "scheduled", audience: "everyone", visibleTo: ["m2"],
+        when: "This week", minPeople: 3, status: "scheduled", audience: "everyone", visibleTo: [...CLUB],
         createdBy: "m2", createdAt: now - 4 * 24 * h, interested: ["m2", "m5", "m1"],
         startAt: at(3, 19), durationMins: 120, location: "Migration Brewing, NE Glisan", options: [], votes: {} },
       { id: "p8", title: "D&D campaign", details: "New players welcome. We'll build characters the first night.",
-        when: "", minPeople: 4, status: "scheduled", audience: "everyone", visibleTo: ["m4"], repeat: "weekly",
+        when: "", minPeople: 4, status: "scheduled", audience: "everyone", visibleTo: [...CLUB], repeat: "weekly",
         createdBy: "m4", createdAt: now - 10 * 24 * h, interested: ["m4", "m5", "m6", "m3"],
         startAt: at(-9, 18, 30), durationMins: 180, location: "Dev's place", options: [], votes: {} },
       { id: "p7", title: "Pumpkin carving", details: "",
-        when: "This weekend", minPeople: 3, status: "scheduled", audience: "everyone", visibleTo: ["m3"],
+        when: "This weekend", minPeople: 3, status: "scheduled", audience: "everyone", visibleTo: [...CLUB],
         createdBy: "m3", createdAt: now - 20 * 24 * h, interested: ["m3", "m1", "m6", "m4"],
         startAt: at(-14, 16), durationMins: 180, location: "Priya's place", options: [], votes: {}, nice: ["m1", "m6"] }
     ],
     wall: [
-      { id: "w1", by: "m5", at: now - 3 * h, audience: "everyone", visibleTo: ["m5"], comments: 2,
+      { id: "w1", by: "m5", at: now - 3 * h, audience: "everyone", visibleTo: [...CLUB], comments: 2,
         latest: [{ by: "m2", text: "I've got a 6-foot one. Come by any time." }, { by: "m5", text: "You're the best. Saturday morning?" }],
         text: "Anyone have a ladder I could borrow this weekend? I'll pay you in cookies." },
-      { id: "w2", by: "m3", at: now - 2 * 24 * h, audience: "everyone", visibleTo: ["m3"], comments: 0,
+      { id: "w2", by: "m3", at: now - 2 * 24 * h, audience: "everyone", visibleTo: [...CLUB], comments: 0,
         text: "The new noodle place on Division is so good. Go hungry." },
-      { id: "w9", by: "m2", at: now - 3 * 24 * h, audience: "everyone", visibleTo: ["m2"], comments: 0,
+      { id: "w9", by: "m2", at: now - 3 * 24 * h, audience: "everyone", visibleTo: [...CLUB], comments: 0,
         text: "Selling my old couch, my car and my roommate's bike. DM for prices!!!" }
     ],
     comments: { // post id → newest first
@@ -90,7 +92,7 @@ function seed() {
 function load() {
   try {
     const raw = localStorage.getItem(KEY);
-    if (raw) return { wall: [], comments: {}, requests: [], reports: [], invites: [], removed: [], ...JSON.parse(raw) };
+    if (raw) return { wall: [], comments: {}, requests: [], reports: [], suggestions: [], invites: [], removed: [], ...JSON.parse(raw) };
   } catch (e) { /* storage blocked: fall through to fresh data */ }
   return seed();
 }
@@ -100,7 +102,7 @@ export function createBackend() {
   const listeners = { user: new Set(), members: new Set(), plans: new Set(), groups: new Set() };
 
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) { /* ignore */ } };
-  const canSee = (p, uid) => p.audience === "everyone" || p.visibleTo.includes(uid);
+  const canSee = (p, uid) => p.visibleTo.includes(uid);
   const copy = (x) => JSON.parse(JSON.stringify(x));
   const emit = () => {
     save();
@@ -139,7 +141,7 @@ export function createBackend() {
     save();
     const me = state.user && membershipWatcher && !!state.members[state.user.uid];
     if (membershipWatcher && me !== wasIn) { wasIn = me; membershipWatcher(me ? copy(state.members[state.user.uid]) : null); }
-    peopleWatcher?.(copy({ requests: state.requests, reports: state.reports, invites: state.invites, removed: state.removed }));
+    peopleWatcher?.(copy({ requests: state.requests, reports: state.reports, suggestions: state.suggestions, invites: state.invites, removed: state.removed }));
   };
   const drop = (list, ids) => { state[list] = state[list].filter((x) => !ids.includes(x.id)); };
   const plan = (id) => state.plans.find((x) => x.id === id);
@@ -167,6 +169,9 @@ export function createBackend() {
     async getOwners() { return ["me"]; },
     watchPeople(cb) { peopleWatcher = cb; setTimeout(emitPeople, 0); return () => { peopleWatcher = null; }; },
     async createInvite(uid, id, name) { await wait(); state.invites.unshift({ id, name, by: uid, at: Date.now(), expires: Date.now() + 30 * 86400000 }); emitPeople(); },
+    async suggest(uid, text) { await wait(); state.suggestions.unshift({ id: "s" + Date.now(), by: uid, at: Date.now(), text }); emitPeople(); },
+    async clearSuggestion(id) { drop("suggestions", [id]); emitPeople(); },
+    async addPeople(planId, uids) { plan(planId).visibleTo.push(...uids); emit(); emitTalk(); },
     async cancelInvite(code) { drop("invites", [code]); emitPeople(); },
     async letIn(uid, name) { drop("requests", [uid]); drop("removed", [uid]); state.members[uid] = { uid, name }; emit(); emitPeople(); },
     async keepOut(uid, name) {

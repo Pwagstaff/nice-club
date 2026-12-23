@@ -27,8 +27,7 @@ export function planMessages(planId, before, after, members, now = Date.now()) {
   const plan = after || before;
   const audience = (p) => {
     if (!p) return [];
-    if (!members) return p.audience === "everyone" ? ["*"] : p.visibleTo;
-    return p.audience === "everyone" ? [...members.keys()] : p.visibleTo.filter((u) => members.has(u));
+    return members ? p.visibleTo.filter((u) => members.has(u)) : p.visibleTo;
   };
   const notPoster = (uids) => uids.filter((u) => u !== plan.createdBy);
   const poster = members?.get(plan.createdBy) || "Someone";
@@ -87,7 +86,7 @@ export function planMessages(planId, before, after, members, now = Date.now()) {
 // is being answered. kind: "plans", "album" or "wall". answered: the comment replied to, if any.
 export function commentMessages(kind, id, post, comment, answered, members) {
   if (!post) return [];
-  const canSee = (u) => members.has(u) && (post.audience === "everyone" || post.visibleTo.includes(u));
+  const canSee = (u) => members.has(u) && post.visibleTo.includes(u);
   const name = members.get(comment.by) || "Someone";
   const words = comment.text.length > 140 ? `${comment.text.slice(0, 139)}…` : comment.text;
   const link = { planId: id, view: kind === "plans" ? "comments" : kind };
@@ -121,6 +120,12 @@ export function reportMessages(report, owners, members) {
   const words = report.text ? `: ${report.text.length > 140 ? `${report.text.slice(0, 139)}…` : report.text}` : "";
   return [{ to, title: `${members.get(report.from) || "Someone"} reported ${thing}`,
     body: `From ${members.get(report.by) || "someone"}${words}`, planId: report.item, view: "people" }];
+}
+
+// Someone had an idea for the app itself.
+export function suggestionMessages(id, { by, text }, owners, members) {
+  const to = owners.filter((u) => u !== by);
+  return to.length ? [{ to, title: `${members.get(by) || "Someone"} has an idea for the app`, body: text.length > 140 ? `${text.slice(0, 139)}…` : text, planId: id, view: "people" }] : [];
 }
 
 export async function loadMembers(db) {
