@@ -301,3 +301,9 @@ dialog.viewer[open] { display: flex; flex-direction: column; }
 .viewer-bar span { flex: 1; }
 .viewer-bar [data-view="close"], .viewer-nav button { font-size: 30px; line-height: 1; }
 .viewer-nav { display: flex; justify-content: space-between; padding: 4px 10px calc(10px + var(--safe-b)); }
+
+/* ── Who's going ──────────────────────── */
+button.faces { background: none; border: 0; padding: 4px 0; text-align: left; }
+.who-row { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.who-row .face { margin: 0; }
+.who-row span:nth-child(2) { flex: 1; }
