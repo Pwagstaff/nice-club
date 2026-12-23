@@ -182,9 +182,11 @@ export function createBackend(config) {
       if (dropped.length) data.interested = arrayRemove(...dropped);
       await updateDoc(doc(db, "plans", planId), data);
     },
-    async setIn(uid, planId, isIn) {
+    // answer: "going", "declined", or null for no answer. Declining never hides the plan.
+    async setAnswer(uid, planId, answer) {
       await updateDoc(doc(db, "plans", planId), {
-        interested: isIn ? arrayUnion(uid) : arrayRemove(uid)
+        interested: answer === "going" ? arrayUnion(uid) : arrayRemove(uid),
+        declined: answer === "declined" ? arrayUnion(uid) : arrayRemove(uid)
       });
     },
     async planIt(planId, { options, location, durationMins }) {

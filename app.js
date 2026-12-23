@@ -23,6 +23,7 @@ const S = {
   groups: [],            // my private saved groups
   plans: [],             // everything I can see, newest first
   plansLoaded: false,
+  eventFilter: "all",    // Events tab: "all" | "going" | "declined"
   past: null,            // past events, once asked for: { open, loading, items: Map, next }
   album: null,           // open photo album: { planId, max, photos, loaded, stop }
   upload: null,          // photos being added: { planId, done, total }
@@ -376,6 +377,14 @@ function inButton(p, label) {
   return `<button class="in-btn ${isIn ? "on" : ""}" data-action="toggle-in" data-id="${esc(p.id)}"
     aria-pressed="${isIn}" ${S.pending.has(p.id) ? "disabled" : ""}>${isIn ? "✓ " + label : label}</button>`;
 }
+// The two answers on polls and events. Tapping your current answer clears it.
+function answerButtons(p, yesLabel) {
+  const no = (p.declined || []).includes(S.user.uid);
+  return `<div class="answers">${inButton(p, yesLabel)}
+    <button class="in-btn no ${no ? "on" : ""}" data-action="decline" data-id="${esc(p.id)}"
+      aria-pressed="${no}" ${S.pending.has(p.id) ? "disabled" : ""}>${no ? "✓ Not going" : "Not going"}</button></div>`;
+}
+function notGoingText(p) { const n = (p.declined || []).length; return n ? ` · ${n} not going` : ""; }
 function deleteButton(p, label) {
   const confirming = S.confirmDelete === p.id;
   return `<button class="link-btn ${confirming ? "danger" : ""}" data-action="delete" data-id="${esc(p.id)}">
@@ -385,17 +394,31 @@ function deleteButton(p, label) {
 // ── Events tab ──────────────────────────────────────────────
 function eventsTab() {
   const now = Date.now();
-  const polls = S.plans.filter((p) => p.status === "polling");
-  const sched = S.plans.filter((p) => p.status === "scheduled");
-  const upcoming = sched.filter((p) => endOf(p) >= now).sort((a, b) => a.startAt - b.startAt);
+  const uid = S.user.uid;
+  const declined = (p) => (p.declined || []).includes(uid);
+  const current = S.plans.filter((p) => p.status === "polling" || (p.status === "scheduled" && endOf(p) >= now));
+  const filters = {
+    all: (p) => !declined(p),                       // going, or not answered yet
+    going: (p) => p.interested.includes(uid),
+    declined
+  };
+  const shown = current.filter(filters[S.eventFilter]);
+  const polls = shown.filter((p) => p.status === "polling");
+  const upcoming = shown.filter((p) => p.status === "scheduled").sort((a, b) => a.startAt - b.startAt);
   let html = `<div class="section-title"><h2>Events</h2><span></span></div>`;
   if (!S.plansLoaded) return html + `<p class="empty">Loading…</p>`;
-  if (!polls.length && !upcoming.length) {
-    html += `<div class="empty"><div class="big">📅</div><h2>Nothing coming up</h2>
-      <p>Already have a plan? Post it as an event. Ideas also show up here once a time is picked.</p></div>`;
+  const nDeclined = current.filter(declined).length;
+  html += `<div class="chips filters">${[["all", "All"], ["going", "I'm going"], ["declined", `Not going${nDeclined ? ` (${nDeclined})` : ""}`]]
+    .map(([id, label]) => `<button class="chip" data-action="filter" data-val="${id}" aria-pressed="${S.eventFilter === id}">${label}</button>`).join("")}</div>`;
+  if (!shown.length) {
+    html += S.eventFilter === "all"
+      ? `<div class="empty"><div class="big">📅</div><h2>Nothing coming up</h2>
+          <p>Already have a plan? Post it as an event. Ideas also show up here once a time is picked.</p></div>`
+      : `<p class="empty">${S.eventFilter === "going" ? "You haven't said you're going to anything yet." : "Nothing here. Events you turn down stay here until they're over, in case you change your mind."}</p>`;
   }
   if (polls.length) html += `<h3 class="subhead">Picking a time</h3>` + polls.map(pollCard).join("");
   if (upcoming.length) html += `<h3 class="subhead">Coming up</h3>` + upcoming.map(eventCard).join("");
+  if (S.eventFilter !== "all") return html;
   if (!S.past?.open) return html + `<button class="small-btn more" data-action="show-past">See past events</button>`;
   const past = pastPlans();
   html += `<h3 class="subhead">Past</h3>` + past.map(pastCard).join("");
@@ -407,7 +430,8 @@ function pollCard(p) {
   const uid = S.user.uid;
   const mine = p.createdBy === uid;
   const isIn = p.interested.includes(uid);
-  const votes = p.votes || {};
+  // Only count people who are still in.
+  const votes = Object.fromEntries(Object.entries(p.votes || {}).filter(([u]) => p.interested.includes(u)));
   const myVotes = votes[uid] || [];
   const voters = Object.keys(votes).filter((u) => votes[u].length);
   const best = Math.max(0, ...p.options.map((o) => Object.values(votes).filter((v) => v.includes(o.id)).length));
@@ -436,9 +460,9 @@ function pollCard(p) {
       <div class="opts">${rows}</div>
       <div class="card-foot">
         <div class="faces">${meFirst(p.interested).slice(0, 5).map((u) => face(u)).join("")}
-          <span class="names">${esc(namesText(meFirst(p.interested)))}</span></div>
-        ${inButton(p, "I'm in")}
+          <span class="names">${esc(namesText(meFirst(p.interested)))}${notGoingText(p)}</span></div>
       </div>
+      ${answerButtons(p, "I'm in")}
       ${mine ? `<div class="owner-row">${deleteButton(p, "Cancel")}</div>` : ""}
     </article>`;
 }
@@ -462,9 +486,9 @@ function eventCard(p) {
       ${p.details ? `<p class="details">${esc(p.details)}</p>` : ""}
       <div class="card-foot">
         <div class="faces">${meFirst(p.interested).slice(0, 5).map((u) => face(u)).join("")}
-          <span class="names">${p.interested.length} going</span></div>
-        ${inButton(p, "I'm going")}
+          <span class="names">${p.interested.length} going${notGoingText(p)}</span></div>
       </div>
+      ${answerButtons(p, "I'm going")}
       ${going ? `<div class="cal-row">
           <span>Add to calendar:</span>
           <button class="small-btn" data-action="ics" data-id="${esc(p.id)}">Apple / Outlook</button>
@@ -1016,13 +1040,25 @@ $app.addEventListener("click", async (e) => {
       const join = !p.interested.includes(S.user.uid);
       S.pending.add(id); render();
       try {
-        await api.setIn(S.user.uid, id, join);
+        await api.setAnswer(S.user.uid, id, join ? "going" : null);
         if (join && p.status === "scheduled") toast("You're going! Add it to your calendar below. 📅");
         else if (join && p.status === "idea" && p.interested.length + 1 === p.minPeople) toast("That's enough people, it's happening! 🎉");
       } catch (ex) { toast(friendlyError(ex)); }
       S.pending.delete(id); render();
       break;
     }
+    case "decline": {
+      if (!p || S.pending.has(id)) break;
+      const undo = (p.declined || []).includes(S.user.uid);
+      S.pending.add(id); render();
+      try {
+        await api.setAnswer(S.user.uid, id, undo ? null : "declined");
+        toast(undo ? "Moved back to All" : "Moved to “Not going”. You can change your answer there.");
+      } catch (ex) { toast(friendlyError(ex)); }
+      S.pending.delete(id); render();
+      break;
+    }
+    case "filter": S.eventFilter = el.dataset.val; render(); break;
     case "vote": {
       if (!p || S.pending.has(id)) break;
       const mine = new Set((p.votes || {})[S.user.uid] || []);

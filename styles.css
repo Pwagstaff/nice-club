@@ -301,3 +301,10 @@ dialog.viewer[open] { display: flex; flex-direction: column; }
 .viewer-bar span { flex: 1; }
 .viewer-bar [data-view="close"], .viewer-nav button { font-size: 30px; line-height: 1; }
 .viewer-nav { display: flex; justify-content: space-between; padding: 4px 10px calc(10px + var(--safe-b)); }
+
+/* ── Answers and filters on the Events tab ── */
+.answers { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 12px; }
+.answers .in-btn { padding: 10px 8px; }
+.in-btn.no { border-color: var(--line); color: var(--ink); }
+.in-btn.no.on { background: var(--muted); border-color: var(--muted); color: var(--card); }
+.filters { margin-bottom: 14px; }

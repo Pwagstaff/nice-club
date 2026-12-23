@@ -150,10 +150,12 @@ export function createBackend() {
       p.interested = p.interested.filter((u) => !dropped.includes(u));
       emit();
     },
-    async setIn(uid, planId, isIn) {
+    async setAnswer(uid, planId, answer) {
       const p = plan(planId); if (!p) return;
       p.interested = p.interested.filter((u) => u !== uid);
-      if (isIn) p.interested.push(uid);
+      p.declined = (p.declined || []).filter((u) => u !== uid);
+      if (answer === "going") p.interested.push(uid);
+      if (answer === "declined") p.declined.push(uid);
       emit();
     },
     async planIt(planId, { options, location, durationMins }) {

@@ -71,21 +71,18 @@ service cloud.firestore {
       function onlyChanged(keys) {
         return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys);
       }
-      function joining() {
-        let before = resource.data.interested;
-        let after = request.resource.data.interested;
-        return !(request.auth.uid in before)
-          && request.auth.uid in after
-          && after.size() == before.size() + 1
-          && after.hasAll(before);
+      // "I'm in", "Not going", or no answer: only ever your own.
+      function onlyMeChanged(before, after) {
+        return after.size() == after.toSet().size()
+          && before.toSet().difference(after.toSet()).hasOnly([request.auth.uid])
+          && after.toSet().difference(before.toSet()).hasOnly([request.auth.uid]);
       }
-      function leaving() {
-        let before = resource.data.interested;
-        let after = request.resource.data.interested;
-        return request.auth.uid in before
-          && !(request.auth.uid in after)
-          && after.size() == before.size() - 1
-          && before.hasAll(after);
+      function answering() {
+        let going = request.resource.data.interested;
+        let declined = request.resource.data.get('declined', []);
+        return onlyMeChanged(resource.data.interested, going)
+          && onlyMeChanged(resource.data.get('declined', []), declined)
+          && !(request.auth.uid in going && request.auth.uid in declined);
       }
       function votingOnlyForMe() {
         return resource.data.status == 'polling'
@@ -148,8 +145,8 @@ service cloud.firestore {
         );
 
       allow update: if isMember() && canSee(resource.data) && (
-        // "I'm in" / "I'm out": anyone who can see it, only for themselves.
-        (onlyChanged(['interested']) && (joining() || leaving()))
+        // Answering: anyone who can see it, only for themselves.
+        (onlyChanged(['interested', 'declined']) && answering())
         // Voting on poll times: only your own votes.
         || (onlyChanged(['votes']) && votingOnlyForMe())
         // The creator plans it: sets times, location, length, locks a time.
