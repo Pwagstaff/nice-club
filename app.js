@@ -248,6 +248,7 @@ api.onUser(async (u) => {
   S.user = u;
   stopWatching();
   stopMembership?.();
+  googleTry = null;
   S.member = u ? undefined : null;
   S.door = null; S.joinError = ""; S.joining = false;
   render();
@@ -442,6 +443,22 @@ function render() {
   drawMore();
 }
 
+// The button always works, even while an earlier try is waiting. In the iPhone's
+// home-screen app, Firebase can't tell when Google's window was closed or never
+// opened, so a try may never finish. Trying again cancels the one before it.
+let googleTry = null;
+async function tryGoogle() {
+  const mine = googleTry = {};
+  S.authError = "";
+  const trying = api.signInWithGoogle();   // first, so the phone still counts it as part of the tap
+  render();
+  let error = "";
+  try { await trying; } catch (ex) { error = friendlyError(ex); }
+  if (googleTry !== mine) return;
+  googleTry = null;
+  S.authError = error;
+  if (!S.user) render();
+}
 function renderSignIn() {
   const create = S.authMode === "create";
   $app.innerHTML = `
@@ -454,7 +471,8 @@ function renderSignIn() {
         </div>
         ${DEMO ? `<div class="demo-banner"><span>Demo mode: any email and password will work.</span></div>` : ""}
         ${readLocal(INVITE_KEY) ? `<div class="demo-banner"><span><b>You're invited!</b> Make an account to join, or sign in if you have one.</span></div>` : ""}
-        <button class="btn secondary" data-action="google" ${S.busy ? "disabled" : ""}>Continue with Google</button>
+        <button class="btn secondary" data-action="google">Continue with Google</button>
+        ${googleTry ? `<p class="hint center">Finish in the Google window. If nothing opened, or you closed it, tap the button again.</p>` : ""}
         <div class="or">or use email</div>
         <form id="auth-form" novalidate>
           ${create ? `<label class="field"><span>Your name</span>
@@ -1989,10 +2007,7 @@ async function onAction(e) {
 
   switch (action) {
     case "google":
-      S.busy = true; S.authError = ""; render();
-      try { await api.signInWithGoogle(); } catch (ex) { S.authError = friendlyError(ex); }
-      S.busy = false; render();
-      break;
+      await tryGoogle(); break;
     case "mode-create": S.authMode = "create"; S.authError = ""; render(); break;
     case "mode-signin": S.authMode = "signin"; S.authError = ""; render(); break;
     case "forgot": {
