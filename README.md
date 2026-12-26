@@ -13,6 +13,7 @@ A small app for a friend group: post an idea → friends tap **I'm in** → pick
 - **Private saved groups** ("Hiking crew") to pick people quickly. Only you can see your groups.
 - **Pick a time:** whoever posted the idea adds one time to schedule it, or several to run a quick poll. Friends tick the times that work, and the poster picks one. **Vote on dates** in Post starts with the poll right away
 - **Post an event** directly when the plan is already set, with the same choice of who sees it
+- **Edit an idea** you posted: name, how many people it takes, details, time, place, repeat, picture, and who's invited. Anyone who already said they're in gets a notification saying what changed
 - **Edit an event** you posted: title, time, place, details, and who's invited. Anyone you un-invite is taken off the "going" list and stops seeing it.
 - **Pictures** (optional): each post gets a drawing guessed from its name, or the poster chooses one or adds a photo
 - **Two-week calendar** on the Events tab. Tap a day to open what's on it
@@ -85,7 +86,7 @@ An idea's `when` is a rough phrase ("This month") or a picked date ("2027-01-16"
 
 Known prototype limits:
 - An idea for "Choose people" keeps the list it was posted with. Adding someone to a saved group later doesn't add them to ideas you already posted.
-- Only the poster can edit, pick the time, cancel, or delete. Editing covers scheduled events, not ideas or polls yet.
+- Only the poster can edit, pick the time, cancel, or delete. Editing covers ideas and scheduled events, not polls yet.
 - Calendar entries are copies. If an event's time changes later, people need to re-add it.
 
 ## Later ideas (not built)

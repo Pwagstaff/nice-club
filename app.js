@@ -907,9 +907,9 @@ const picker = filePicker(true, async (files) => {
 });
 // The picture on an idea or event
 const coverPicker = filePicker(false, async ([original]) => {
-  const d = sheetKind === "event" ? eventDraft : S.draft;
+  const d = openDraft();
   try { d.pic = d.own = await coverPhoto(original); } catch (e) { return toast(friendlyError(e)); }
-  if (sheet.open && ["post", "event"].includes(sheetKind)) rerenderSheet();
+  if (sheet.open && ["post", "event", "idea"].includes(sheetKind)) rerenderSheet();
 });
 
 // Full-screen photos: swipe, or use the arrows.
@@ -1006,6 +1006,9 @@ let wallDraft = "";       // for the "post on the wall" sheet
 let planDraft = null;     // for the "pick a time" sheet
 let reviveDraft = null;   // for the "bring it back" sheet
 let eventDraft = null;    // for the "edit event" sheet
+let ideaDraft = null;     // for the "edit idea" sheet
+// What the open sheet is filling in.
+const openDraft = () => ({ event: eventDraft, idea: ideaDraft, revive: reviveDraft })[sheetKind] || S.draft;
 let dayShown = 0;         // for the list of one day's events
 
 const closeButton = `<button type="button" class="cl" data-sheet="close" aria-label="Close">${ICO.x}</button>`;
@@ -1062,7 +1065,7 @@ function pictureField(d) {
     ${[...(d.own ? [d.own] : []), ...Object.keys(SC)].map((s) => `<button type="button" data-sheet="${s === d.own ? "pic-own" : "pic"}" data-val="${s === d.own ? "" : s}" aria-label="Picture: ${s === d.own ? "your photo" : s}" aria-pressed="${s === chosen}">${picture(s)}</button>`).join("")}</div></div>`;
 }
 
-// "When?" picker for ideas being brought back.
+// "When?" picker for ideas being edited or brought back.
 function whenField(d) {
   return `<div class="field"><span>When?</span>
         <div class="chips">${WHEN_OPTIONS.map((w) =>
@@ -1074,14 +1077,18 @@ function whenField(d) {
           </div>
           <p class="hint">It stays an idea until you schedule it.</p>` : ""}</div>`;
 }
+const savedWhen = (d) => (d.dated ? d.date + (d.time ? `T${d.time}` : "") : d.when);
 // The chosen "when" as it's saved, or an error message.
 function readWhen(d) {
   if (d.dated && !d.date) return { error: "Pick a date, or choose a rough time instead." };
-  const when = d.dated ? d.date + (d.time ? `T${d.time}` : "") : d.when;
+  const when = savedWhen(d);
   if (!when) return { error: "Choose a new time for it." };
   if (d.dated && ideaDate(when).ms < Date.now()) return { error: "That date is in the past." };
   return { when, activeUntil: periodEnd(when, Date.now()) };
 }
+
+// "How many people?" picker, shared by new ideas and editing.
+const needField = (d) => `<div class="field"><span>How many people make it happen? <small>(including you)</small></span>${choices("need", [2, 3, 4, 5, 6, 8, 10].map((n) => [n, n]), d.minPeople)}</div>`;
 
 // Bring back an idea whose time passed
 function renderReviveSheet() {
@@ -1115,7 +1122,7 @@ function renderPostSheet() {
         ${d.dates.length < 6 ? `<button type="button" class="add" data-sheet="add-date">${ICO.plus}Another date</button>` : ""}
         <label class="field"><span>What time?</span><input class="input" type="time" name="time" value="${esc(d.time)}"></label>` : ""}
       ${idea ? "" : lengthField(d)}
-      ${idea ? `<div class="field"><span>How many people make it happen? <small>(including you)</small></span>${choices("need", [2, 3, 4, 5, 6, 8, 10].map((n) => [n, n]), d.minPeople)}</div>` : ""}
+      ${idea ? needField(d) : ""}
       ${audienceField(d)}
       <div class="field"><span>Add if you like</span><div class="chips exs">${extra("pic", "Picture", d.pic)}${extra("place", "Place", d.location)}${extra("details", "Details", d.details)}${vote ? "" : extra("repeat", "Repeat", d.repeat !== "none")}</div></div>
       ${d.show.pic ? pictureField(d) : ""}
@@ -1173,11 +1180,15 @@ function localInputValue(ms) {
   return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}T${two(d.getHours())}:${two(d.getMinutes())}`;
 }
 function eventDraftFrom(p) {
-  const value = localInputValue(p.startAt), pic = picName(p);
+  const value = localInputValue(p.startAt);
+  return { ...editDraftFrom(p), value, originalValue: value, startAt: p.firstAt ?? p.startAt, durationMins: p.durationMins || 120 };
+}
+// The parts that editing an event and editing an idea share.
+function editDraftFrom(p) {
+  const pic = picName(p), repeat = repeats(p) ? p.repeat : "none";
   return {
-    planId: p.id, title: p.title, details: p.details || "", value, originalValue: value, startAt: p.firstAt ?? p.startAt,
-    repeat: repeats(p) ? p.repeat : "none", originalRepeat: repeats(p) ? p.repeat : "none",
-    location: p.location || "", durationMins: p.durationMins || 120, audience: p.audience,
+    planId: p.id, title: p.title, details: p.details || "", location: p.location || "",
+    repeat, originalRepeat: repeat, audience: p.audience,
     pic, own: Object.hasOwn(SC, pic) ? "" : pic,
     // Start from who's invited now, or who's going if it was open to everyone.
     picked: new Set((p.audience === "people" ? p.visibleTo : p.interested).filter((u) => u !== S.user.uid && S.members[u]))
@@ -1214,6 +1225,61 @@ function renderEventSheet() {
       <p class="error" id="sheet-error" hidden></p>
       <button class="btn" type="submit">Save changes</button>
     </form>`;
+}
+
+// Edit an idea you posted
+function ideaDraftFrom(p) {
+  const picked = ideaDate(p.when);
+  return { ...editDraftFrom(p), minPeople: p.minPeople, when: picked ? "" : p.when, originalWhen: p.when,
+    dated: !!picked, date: picked?.date || "", time: picked?.time || "" };
+}
+function renderIdeaSheet() {
+  const d = ideaDraft, p = S.plans.find((x) => x.id === d.planId);
+  if (p?.status !== "idea") return sheet.close();
+  const dropped = droppedBy(d, p), others = p.interested.filter((u) => u !== S.user.uid && !dropped.includes(u));
+  sheet.innerHTML = `
+    <form class="sheet" id="idea-form" novalidate>
+      ${sheetHead("Edit idea")}
+      <label class="field"><span>What sounds nice?</span>
+        <input class="input" name="title" maxlength="100" value="${esc(d.title)}" required></label>
+      ${needField(d)}
+      <label class="field"><span>Details</span>
+        <textarea class="input" name="details" rows="3" maxlength="1000" placeholder="What should people know?">${esc(d.details)}</textarea></label>
+      ${whenField(d)}
+      <label class="field"><span>Place</span>
+        <input class="input" name="location" maxlength="120" placeholder="Where?" value="${esc(d.location)}"></label>
+      ${repeatField(d, "“I'm in” will mean someone can come regularly.")}
+      ${pictureField(d)}
+      ${audienceField(d)}
+      ${dropped.length ? `<p class="hint"><b>${esc(namesText(dropped))}</b> said they're in but won't be invited any more. The idea will disappear for them.</p>` : ""}
+      ${NOTIFY_ON && others.length ? `<p class="hint"><b>${esc(namesText(others))}</b> already said yes, so we'll let them know what changed.</p>` : ""}
+      <p class="error" id="sheet-error" hidden></p>
+      <button class="btn" type="submit">Save changes</button>
+    </form>`;
+}
+async function saveIdea(btn) {
+  const d = ideaDraft, p = S.plans.find((x) => x.id === d.planId), title = d.title.trim();
+  if (p?.status !== "idea") return sheet.close();
+  if (!title) return sheetError("Give it a name first.");
+  if (d.audience === "people" && !d.picked.size) return sheetError("Pick at least one person, or choose Everyone.");
+  // Leaving "This weekend" alone keeps the weekend it was posted for.
+  let time = {};
+  if (savedWhen(d) !== d.originalWhen) {
+    const { error, ...changed } = readWhen(d);
+    if (error) return sheetError(error);
+    time = changed;
+  }
+  const data = {
+    title, details: d.details.trim(), location: d.location.trim(), minPeople: d.minPeople, pic: picName(d), ...time,
+    audience: d.audience, visibleTo: visibleFor(d, p)
+  };
+  if (d.repeat !== d.originalRepeat) data.repeat = d.repeat;
+  btn.disabled = true;
+  try {
+    await api.editIdea(d.planId, data, droppedBy(d, p));
+    sheet.close();
+    toast("Idea updated");
+  } catch (ex) { sheetError(friendlyError(ex)); btn.disabled = false; }
 }
 
 // Pick a time (creator only)
@@ -1552,6 +1618,7 @@ function drawMore() {
     p.status === "scheduled" && started(p) && photosButton(p),
     mine && newSince(p).length && button("add-new", newSince(p).length === 1 ? `Add ${esc(newSince(p)[0].name)}, who's new` : `Add ${newSince(p).length} new members`),
     mine && p.status === "idea" && !over && !canPlan(p) && button("plan-it", "Pick a time now"),
+    mine && p.status === "idea" && !over && button("edit-idea", "Edit"),
     mine && p.status === "scheduled" && !over && button("edit-event", "Edit"),
     mine && (series && p.status === "scheduled" && !over ? `<button class="link-btn" data-action="dates" data-id="${esc(p.id)}">Cancel…</button>`
       : deleteButton(p, p.status === "idea" ? "Delete idea" : over ? "Delete event" : "Cancel event")),
@@ -1711,7 +1778,7 @@ function renderInstallSheet() {
 }
 
 const SHEETS = {
-  post: renderPostSheet, event: renderEventSheet, plan: renderPlanSheet, revive: renderReviveSheet, dates: renderDatesSheet, day: renderDaySheet,
+  post: renderPostSheet, event: renderEventSheet, idea: renderIdeaSheet, plan: renderPlanSheet, revive: renderReviveSheet, dates: renderDatesSheet, day: renderDaySheet,
   more: renderMoreSheet, talk: renderTalkSheet, wall: renderWallSheet, looks: renderLooksSheet, profile: renderProfileSheet, people: renderPeopleSheet, suggest: renderSuggestSheet, install: renderInstallSheet
 };
 function openSheet(kind) {
@@ -1738,7 +1805,7 @@ sheet.addEventListener("click", async (e) => {
   const el = e.target.closest("[data-sheet]");
   if (!el) return onAction(e);
   const val = el.dataset.val;
-  const d = sheetKind === "event" ? eventDraft : sheetKind === "revive" ? reviveDraft : S.draft;
+  const d = openDraft();
   switch (el.dataset.sheet) {
     case "close": sheet.close(); break;
     case "copy-link":
@@ -1863,6 +1930,7 @@ sheet.addEventListener("input", (e) => {
     else if (["title", "details", "location", "date", "time"].includes(t.name)) S.draft[t.name] = t.value;
   }
   if (sheetKind === "revive" && ["date", "time"].includes(t.name)) reviveDraft[t.name] = t.value;
+  if (sheetKind === "idea" && ["title", "details", "location", "date", "time"].includes(t.name)) ideaDraft[t.name] = t.value;
   if (sheetKind === "event") {
     if (t.name === "title") eventDraft.title = t.value;
     if (t.name === "details") eventDraft.details = t.value;
@@ -1886,8 +1954,8 @@ sheet.addEventListener("change", (e) => {
   if (name === "duration") ({ plan: planDraft, event: eventDraft, post: S.draft })[sheetKind].durationMins = Number(value);
   if (sheetKind === "post" && name === "vote-date") S.draft.dates[e.target.dataset.i] = value;
   if (["date", "time"].includes(name)) {
-    (sheetKind === "revive" ? reviveDraft : S.draft)[name] = value;
-    if (sheetKind === "post" && name === "date" && S.draft.show.repeat) rerenderSheet();
+    openDraft()[name] = value;
+    if (name === "date" && ((sheetKind === "post" && S.draft.show.repeat) || (sheetKind === "idea" && ideaDraft.repeat !== "none"))) rerenderSheet();
   }
   if (sheetKind === "event" && e.target.name === "start") {
     eventDraft.value = e.target.value;
@@ -1915,6 +1983,7 @@ sheet.addEventListener("submit", async (e) => {
   }
 
   if (sheetKind === "post") return sendPost(btn);
+  if (sheetKind === "idea") return saveIdea(btn);
 
   if (sheetKind === "revive") {
     const { error, ...time } = readWhen(reviveDraft);
@@ -2037,6 +2106,7 @@ async function onAction(e) {
       S.pending.delete(id); render();
       break;
     }
+    case "edit-idea": if (p) { ideaDraft = ideaDraftFrom(p); openSheet("idea"); } break;
     case "edit-event": if (p) { eventDraft = eventDraftFrom(p); openSheet("event"); } break;
     case "plan-it":
       planDraft = { planId: id, options: [blankOption()], location: p?.location || "", durationMins: 120 };

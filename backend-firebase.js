@@ -290,6 +290,9 @@ export function createBackend(config, pushKey) {
       if (dropped.length) data.interested = arrayRemove(...dropped);
       await updateDoc(doc(db, "plans", planId), data);
     },
+    async editIdea(planId, changes, dropped) {
+      await updateDoc(doc(db, "plans", planId), { ...changes, ...(dropped.length ? { interested: arrayRemove(...dropped) } : {}) });
+    },
     // answer: "going", "declined", or null for no answer. Declining never hides the plan.
     async setAnswer(uid, planId, answer) {
       await updateDoc(doc(db, "plans", planId), {
