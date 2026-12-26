@@ -22,6 +22,20 @@ function ideaWhen(when) {
   return m[4] ? `${day}, ${show({ hour: "numeric", minute: "2-digit" })}` : day;
 }
 
+// What's different about an idea, for people who already said they're in. A new
+// picture or a longer guest list isn't worth a notification.
+function ideaChanges(before, after) {
+  const differs = (k, empty = "") => (before[k] || empty) !== (after[k] || empty);
+  return [
+    differs("title") && `the name from “${before.title}”`,
+    differs("when") && `the time to ${ideaWhen(after.when)}`,
+    differs("minPeople") && `how many people it takes to ${after.minPeople}`,
+    differs("location") && (after.location ? `the place to ${after.location}` : "the place"),
+    differs("repeat", "none") && "how often it repeats",
+    differs("details") && "the details"
+  ].filter(Boolean);
+}
+
 // members: Map of uid → name, or null just to find out whether there's anything to say.
 export function planMessages(planId, before, after, members, now = Date.now()) {
   const plan = after || before;
@@ -77,7 +91,9 @@ export function planMessages(planId, before, after, members, now = Date.now()) {
     }
   } else if (after.status === "idea") {
     const back = before.activeUntil < now && after.activeUntil > now;
-    if (back || before.when !== after.when) add(going, `${back ? "Back on the list" : "New date"}: ${after.title}`, `${ideaWhen(after.when)}. Still in?`);
+    const changes = ideaChanges(before, after);
+    if (back) add(going, `Back on the list: ${after.title}`, `${ideaWhen(after.when)}. Still in?`);
+    else if (changes.length) add(going, `Idea changed: ${after.title}`, `${poster} changed ${changes.join(", ").replace(/, ([^,]*)$/, " and $1")}. Still in?`);
   }
   return out;
 }

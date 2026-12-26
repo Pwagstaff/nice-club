@@ -235,6 +235,12 @@ export function createBackend() {
       p.interested = p.interested.filter((u) => !dropped.includes(u));
       emit();
     },
+    async editIdea(planId, changes, dropped) {
+      const p = plan(planId); if (!p) return;
+      Object.assign(p, changes);
+      p.interested = p.interested.filter((u) => !dropped.includes(u));
+      emit();
+    },
     async setAnswer(uid, planId, answer) {
       const p = plan(planId); if (!p) return;
       p.interested = p.interested.filter((u) => u !== uid);
