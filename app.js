@@ -20,7 +20,7 @@ const PHOTOS_ON = true;
 // ── App state ───────────────────────────────────────────────
 // A new post. "when" is a rough time, PICK or VOTE. sure: it's an event, not an idea.
 const PICK = "Pick a date", VOTE = "Vote on dates";
-const freshDraft = () => ({ title: "", details: "", location: "", when: "This weekend", get dated() { return this.when === PICK; }, date: "", time: "", dates: ["", ""],
+const freshDraft = () => ({ hosts: new Set(), title: "", details: "", location: "", when: "This weekend", get dated() { return this.when === PICK; }, date: "", time: "", dates: ["", ""],
   sure: true, durationMins: 120, repeat: "none", minPeople: 3, audience: "everyone", picked: new Set(), pic: "", own: "", show: {} });
 const S = {
   user: undefined,       // signed-in account (undefined = still checking)
@@ -138,8 +138,8 @@ function meFirst(uids) {
   return uids.includes(me) ? [me, ...uids.filter((u) => u !== me)] : uids;
 }
 // Who a post is for. "Everyone" is written out as everyone in the club right now.
-const visibleFor = (d, old) => (d.audience === "people" ? [S.user.uid, ...d.picked]
-  : old?.audience === "everyone" ? old.visibleTo : [...new Set([S.user.uid, ...Object.keys(S.members)])]);
+const visibleFor = (d, old) => (d.audience === "people" ? [...new Set([S.user.uid, ...(d.hosts || []), ...d.picked])]
+  : old?.audience === "everyone" ? old.visibleTo : [...new Set([S.user.uid, ...(d.hosts || []), ...Object.keys(S.members)])]);
 // Members who joined after an "Everyone" post, so they don't see it.
 const newSince = (p) => (p.audience === "everyone" ? otherMembers().filter((m) => !p.visibleTo.includes(m.uid)) : []);
 const otherMembers = () => Object.values(S.members)
@@ -364,7 +364,7 @@ async function openLinked() {
   closeAlbum();
   S.tab = p.status === "idea" ? "ideas" : "events";
   render();
-  if (!view && p.status === "idea" && isOver(p) && isMine(p)) return openRevive(p);
+  if (!view && p.status === "idea" && isOver(p) && isHost(p)) return openRevive(p);
   openTalk("plans", id, { post: p, end: view === "comments" });
 }
 navigator.serviceWorker?.addEventListener("message", (e) => {
@@ -563,11 +563,16 @@ const pageTitle = (text) => `<div class="h2"><h2>${text}</h2></div>`;
 // ── Pieces that every look uses ─────────────────────────────
 const isIn = (p) => p.interested.includes(S.user.uid);
 const isMine = (p) => p.createdBy === S.user.uid;
+// Co-hosts can edit, pick the time and invite people. Only the poster can
+// choose co-hosts, delete it, or end a series.
+const coHosts = (p) => (p.hosts || []).filter((u) => S.members[u]);
+const isHost = (p) => isMine(p) || (p.hosts || []).includes(S.user.uid);
+const hostNames = (p) => namesText([p.createdBy, ...coHosts(p)]);
 const isOver = (p) => (p.status === "scheduled" ? endOf(p) : p.status === "idea" ? ideaEnd(p) : Infinity) < Date.now();
 const spotsLeft = (p) => p.minPeople - p.interested.length;
 const dots = (...parts) => parts.filter(Boolean).join(" · ");
 const busy = (p) => (S.pending.has(p.id) ? "disabled" : "");
-const picks = (p) => (isMine(p) ? "You pick" : `${esc(nameOf(p.createdBy))} picks`);
+const picks = (p) => (isHost(p) ? "You pick" : coHosts(p).length ? "The hosts pick" : `${esc(nameOf(p.createdBy))} picks`);
 // Short label for who can see something. Everyone is the usual, so cards leave it out.
 function audienceText(p) {
   if (p.audience === "everyone") return "Everyone";
@@ -576,7 +581,7 @@ function audienceText(p) {
 }
 const onlySome = (p) => (p.audience === "everyone" ? "" : `${ICO.lock}${audienceText(p)}`);
 const whereLine = (p) => dots(fmtTime(p.startAt), esc(p.location || ""), onlySome(p));
-const canPlan = (p) => isMine(p) && p.status === "idea" && !isOver(p) && spotsLeft(p) <= 0;
+const canPlan = (p) => isHost(p) && p.status === "idea" && !isOver(p) && spotsLeft(p) <= 0;
 
 function inButton(p, label = "I'm in") {
   const on = isIn(p);
@@ -615,7 +620,7 @@ const h = {
   open: (p, inner) => `<button class="open" data-action="open" data-id="${esc(p.id)}">${inner}</button>`,
   pic: (p) => picture(picName(p)),
   left: spotsLeft,
-  by: (p) => dots(esc(nameOf(p.createdBy)), esc(whenText(p)), repeats(p) && repeatLabel(p), onlySome(p)),
+  by: (p) => dots(esc(hostNames(p)), esc(whenText(p)), repeats(p) && repeatLabel(p), onlySome(p)),
   status: (p) => (spotsLeft(p) > 0 ? `${spotsLeft(p)} more and it's on` : `It's on. ${picks(p)} a time`),
   day: (p) => fmtDay(p.startAt),
   where: whereLine,
@@ -627,7 +632,8 @@ const h = {
     return [...shown.map((u) => face(u)), ...(all.length > max ? [`<i class="face more-faces">+${all.length - shown.length}</i>`] : [])];
   },
   faces: (p, max = 5) => `<span class="faces">${h.faceList(p, max).join("")}</span>`,
-  ideaButton: (p) => (canPlan(p) ? planButton(p) : inButton(p)),
+  // A co-host might not have said they're in yet, so that comes first.
+  ideaButton: (p) => (canPlan(p) && isIn(p) ? planButton(p) : inButton(p)),
   signUp: (p) => `<button class="in" data-action="toggle-in" data-id="${esc(p.id)}" aria-pressed="${isIn(p)}" ${busy(p)}>${isIn(p) ? "You" : "I'm in"}</button>`,
   answers: (p) => (isOver(p) ? photosButton(p) : answers(p)),
   votes: (p) => voteRows(p),
@@ -653,7 +659,7 @@ function olderSection() {
   if (!S.past?.ideasOpen) return `<button class="link-btn more" data-action="show-older">See older ideas</button>`;
   const older = olderIdeas();
   return `<h4 class="subhead">Older ideas</h4>` + older.map((p) => `
-    <button class="line" data-action="open" data-id="${esc(p.id)}">${h.pic(p)}<span><b>${esc(p.title)}</b><small>${dots(esc(nameOf(p.createdBy)), esc(whenText(p)), `${p.interested.length} in`)}</small></span>${ICO.go}</button>`).join("")
+    <button class="line" data-action="open" data-id="${esc(p.id)}">${h.pic(p)}<span><b>${esc(p.title)}</b><small>${dots(esc(hostNames(p)), esc(whenText(p)), `${p.interested.length} in`)}</small></span>${ICO.go}</button>`).join("")
     + (!older.length && !S.past.loading ? `<p class="hint">No older ideas.</p>` : "") + morePastButton("idea");
 }
 
@@ -1007,8 +1013,9 @@ let planDraft = null;     // for the "pick a time" sheet
 let reviveDraft = null;   // for the "bring it back" sheet
 let eventDraft = null;    // for the "edit event" sheet
 let ideaDraft = null;     // for the "edit idea" sheet
+let hostsDraft = null;    // for the "co-hosts" sheet
 // What the open sheet is filling in.
-const openDraft = () => ({ event: eventDraft, idea: ideaDraft, revive: reviveDraft })[sheetKind] || S.draft;
+const openDraft = () => ({ event: eventDraft, idea: ideaDraft, revive: reviveDraft, hosts: hostsDraft })[sheetKind] || S.draft;
 let dayShown = 0;         // for the list of one day's events
 
 const closeButton = `<button type="button" class="cl" data-sheet="close" aria-label="Close">${ICO.x}</button>`;
@@ -1023,25 +1030,48 @@ const lengthField = (d) => `<label class="field"><span>How long?</span><select c
 function audienceField(d) {
   const others = otherMembers();
   const picking = d.audience === "people";
+  const invited = new Set([...d.hosts, ...d.picked]);
   return `<div class="field"><span>Who's invited?</span>
         ${choices("audience", [["everyone", "Everyone"], ["people", "Choose people"]], d.audience)}
         ${picking ? `
           <div class="picker">
             ${S.groups.length ? `<p class="mini-label">Your groups</p>
               <div class="chips">${S.groups.map((g) => {
-                const all = g.memberIds.length && g.memberIds.every((u) => d.picked.has(u));
+                const all = g.memberIds.length && g.memberIds.every((u) => u === S.user.uid || invited.has(u));
                 return `<button type="button" data-sheet="group" data-val="${esc(g.id)}" aria-pressed="${all}">${ICO.pals}${esc(g.name)}</button>`;
               }).join("")}</div>` : ""}
-            <p class="mini-label">People <small>(${d.picked.size} picked)</small></p>
+            <p class="mini-label">People <small>(${invited.size} picked)</small></p>
             <div class="chips people">${others.map((m) =>
-              `<button type="button" data-sheet="person" data-val="${esc(m.uid)}" aria-pressed="${d.picked.has(m.uid)}">
+              `<button type="button" data-sheet="person" data-val="${esc(m.uid)}" aria-pressed="${invited.has(m.uid)}" ${d.hosts.has(m.uid) ? "disabled" : ""}>
                 ${face(m.uid)}${esc(m.name)}</button>`).join("") || `<p class="hint">No one else has joined yet.</p>`}</div>
+            ${others.some((m) => d.hosts.has(m.uid)) ? `<p class="hint">Whoever is hosting is always invited.</p>` : ""}
             ${d.picked.size ? `<div class="save-group">
               <input class="input" id="group-name" maxlength="40" aria-label="Name for this group" placeholder="Name this list, e.g. Hiking crew">
               <button type="button" class="small-btn" data-sheet="save-group">Save as group</button></div>
               <p class="hint">Groups are private. Only you can see them.</p>` : ""}
           </div>` : `<p class="hint">Everyone in the club now. If someone joins later, you can add them.</p>`}
       </div>`;
+}
+
+// Who helps run it, shared by new posts and the co-hosts sheet.
+const MAX_HOSTS = 10;   // also enforced in firestore.rules
+const hostField = (d, label = "") => `<div class="field">${label && `<span>${label}</span>`}
+        <div class="chips people">${otherMembers().map((m) => `<button type="button" data-sheet="host" data-val="${esc(m.uid)}" aria-pressed="${d.hosts.has(m.uid)}">
+          ${face(m.uid)}${esc(m.name)}</button>`).join("") || `<p class="hint">No one else has joined yet.</p>`}</div>
+        <p class="hint">Co-hosts can edit it, pick the time and invite people. Only you can delete it.</p></div>`;
+function renderHostsSheet() {
+  const p = findPlan(hostsDraft.planId);
+  if (!p) return sheet.close();
+  const added = [...hostsDraft.hosts].filter((u) => !p.visibleTo.includes(u));
+  sheet.innerHTML = `
+    <form class="sheet" id="hosts-form" novalidate>
+      ${sheetHead("Co-hosts")}
+      <p class="hint">for <b>${esc(p.title)}</b></p>
+      ${hostField(hostsDraft)}
+      ${added.length ? `<p class="hint"><b>${esc(namesText(added))}</b> will be invited too.</p>` : ""}
+      <p class="error" id="sheet-error" hidden></p>
+      <button class="btn" type="submit">Save</button>
+    </form>`;
 }
 
 // Every month: on the same weekday (the usual), or on the same date.
@@ -1124,11 +1154,12 @@ function renderPostSheet() {
       ${idea ? "" : lengthField(d)}
       ${idea ? needField(d) : ""}
       ${audienceField(d)}
-      <div class="field"><span>Add if you like</span><div class="chips exs">${extra("pic", "Picture", d.pic)}${extra("place", "Place", d.location)}${extra("details", "Details", d.details)}${vote ? "" : extra("repeat", "Repeat", d.repeat !== "none")}</div></div>
+      <div class="field"><span>Add if you like</span><div class="chips exs">${extra("pic", "Picture", d.pic)}${extra("place", "Place", d.location)}${extra("details", "Details", d.details)}${vote ? "" : extra("repeat", "Repeat", d.repeat !== "none")}${extra("hosts", "Co-hosts", d.hosts.size)}</div></div>
       ${d.show.pic ? pictureField(d) : ""}
       ${d.show.place ? `<label class="field"><span>Place</span><input class="input" name="location" maxlength="120" placeholder="Where?" value="${esc(d.location)}"></label>` : ""}
       ${d.show.details ? `<label class="field"><span>Details</span><textarea class="input" name="details" rows="3" maxlength="1000" placeholder="What should people know?">${esc(d.details)}</textarea></label>` : ""}
       ${d.show.repeat && !vote ? repeatField(d, idea ? "“I'm in” will mean someone can come regularly." : "People answer once for the whole series and can skip single dates.") : ""}
+      ${d.show.hosts ? hostField(d, "Co-hosts") : ""}
       <p class="error" id="sheet-error" hidden></p>
       <button class="btn" type="submit">Post it</button>
     </form>`;
@@ -1136,10 +1167,10 @@ function renderPostSheet() {
 async function sendPost(btn) {
   const d = S.draft, uid = S.user.uid, title = d.title.trim(), vote = d.when === VOTE;
   if (!title) return sheetError("Give it a name first.");
-  if (d.audience === "people" && !d.picked.size) return sheetError("Pick at least one person, or choose Everyone.");
+  if (d.audience === "people" && !d.picked.size && !d.hosts.size) return sheetError("Pick at least one person, or choose Everyone.");
   const post = {
     title, details: d.details.trim(), location: d.location.trim(), pic: picName(d),
-    audience: d.audience, visibleTo: visibleFor(d)
+    audience: d.audience, visibleTo: visibleFor(d), hosts: [...d.hosts]
   };
   let send, tab = "events", done;
   if (vote) {
@@ -1174,7 +1205,7 @@ async function sendPost(btn) {
   } catch (ex) { sheetError(friendlyError(ex)); btn.disabled = false; }
 }
 
-// Edit an event you posted
+// Edit an event you host
 function localInputValue(ms) {
   const d = new Date(ms), two = (n) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}T${two(d.getHours())}:${two(d.getMinutes())}`;
@@ -1190,6 +1221,8 @@ function editDraftFrom(p) {
     planId: p.id, title: p.title, details: p.details || "", location: p.location || "",
     repeat, originalRepeat: repeat, audience: p.audience,
     pic, own: Object.hasOwn(SC, pic) ? "" : pic,
+    // The other people hosting it. They stay invited.
+    hosts: new Set([p.createdBy, ...(p.hosts || [])].filter((u) => u !== S.user.uid)),
     // Start from who's invited now, or who's going if it was open to everyone.
     picked: new Set((p.audience === "people" ? p.visibleTo : p.interested).filter((u) => u !== S.user.uid && S.members[u]))
   };
@@ -1197,7 +1230,7 @@ function editDraftFrom(p) {
 // People who said they're going but wouldn't be invited any more after this edit.
 function droppedBy(d, p) {
   if (!p || d.audience === "everyone") return [];
-  return p.interested.filter((u) => u !== S.user.uid && !d.picked.has(u));
+  return p.interested.filter((u) => u !== S.user.uid && !d.hosts.has(u) && !d.picked.has(u));
 }
 function renderEventSheet() {
   const d = eventDraft;
@@ -1227,7 +1260,7 @@ function renderEventSheet() {
     </form>`;
 }
 
-// Edit an idea you posted
+// Edit an idea you host
 function ideaDraftFrom(p) {
   const picked = ideaDate(p.when);
   return { ...editDraftFrom(p), minPeople: p.minPeople, when: picked ? "" : p.when, originalWhen: p.when,
@@ -1261,7 +1294,7 @@ async function saveIdea(btn) {
   const d = ideaDraft, p = S.plans.find((x) => x.id === d.planId), title = d.title.trim();
   if (p?.status !== "idea") return sheet.close();
   if (!title) return sheetError("Give it a name first.");
-  if (d.audience === "people" && !d.picked.size) return sheetError("Pick at least one person, or choose Everyone.");
+  if (d.audience === "people" && !d.picked.size && !d.hosts.size) return sheetError("Pick at least one person, or choose Everyone.");
   // Leaving "This weekend" alone keeps the weekend it was posted for.
   let time = {};
   if (savedWhen(d) !== d.originalWhen) {
@@ -1282,7 +1315,7 @@ async function saveIdea(btn) {
   } catch (ex) { sheetError(friendlyError(ex)); btn.disabled = false; }
 }
 
-// Pick a time (creator only)
+// Pick a time (hosts only)
 function blankOption() { return { id: "o" + Math.random().toString(36).slice(2, 8), value: "" }; }
 function renderPlanSheet() {
   const p = findPlan(planDraft.planId);
@@ -1592,17 +1625,17 @@ function drawMore() {
   if (!top) return;
   const p = talkPost();
   if (!p) return sheet.close();
-  const mine = isMine(p), over = isOver(p), series = repeats(p), at = S.talk.at || p.startAt;
+  const mine = isMine(p), host = isHost(p), over = isOver(p), series = repeats(p), at = S.talk.at || p.startAt;
   const fact = (icon, text) => `<li>${ICO[icon]}<span>${text}</span></li>`;
   const people = meFirst(p.interested), cant = p.declined || [];
   const button = (action, label, more = "") => `<button class="small-btn" data-action="${action}" data-id="${esc(p.id)}" ${more}>${label}</button>`;
   let act = "";
   if (p.status === "idea") {
-    act = over ? (mine ? `<button class="in" data-action="revive" data-id="${esc(p.id)}">Bring it back</button>` : "")
-      : `<p class="st">${h.status(p)}</p>${canPlan(p) ? planButton(p) : inButton(p)}`;
+    act = over ? (host ? `<button class="in" data-action="revive" data-id="${esc(p.id)}">Bring it back</button>` : "")
+      : `<p class="st">${h.status(p)}</p>${canPlan(p) ? planButton(p) : ""}${canPlan(p) && isMine(p) ? "" : inButton(p)}`;
   } else if (p.status === "polling") {
     const best = leader(p);
-    act = `${voteRows(p, mine)}${mine ? (best.who.length ? `<button class="in set" data-action="lock" data-id="${esc(p.id)}" data-opt="${esc(best.id)}">Make it ${fmtDay(best.startAt)}</button>` : "") : `<p class="st">${picks(p)} the date.</p>`}
+    act = `${voteRows(p, host)}${host ? (best.who.length ? `<button class="in set" data-action="lock" data-id="${esc(p.id)}" data-opt="${esc(best.id)}">Make it ${fmtDay(best.startAt)}</button>` : "") : `<p class="st">${picks(p)} the date.</p>`}
       ${answers(p, "I'm in")}`;
   } else if (!over) {
     act = answers(p, "I'm going");
@@ -1616,12 +1649,14 @@ function drawMore() {
   const tools = [
     series && p.status === "scheduled" && !over && button("dates", "See all dates"),
     p.status === "scheduled" && started(p) && photosButton(p),
-    mine && newSince(p).length && button("add-new", newSince(p).length === 1 ? `Add ${esc(newSince(p)[0].name)}, who's new` : `Add ${newSince(p).length} new members`),
-    mine && p.status === "idea" && !over && !canPlan(p) && button("plan-it", "Pick a time now"),
-    mine && p.status === "idea" && !over && button("edit-idea", "Edit"),
-    mine && p.status === "scheduled" && !over && button("edit-event", "Edit"),
+    host && newSince(p).length && button("add-new", newSince(p).length === 1 ? `Add ${esc(newSince(p)[0].name)}, who's new` : `Add ${newSince(p).length} new members`),
+    host && p.status === "idea" && !over && !canPlan(p) && button("plan-it", "Pick a time now"),
+    host && p.status === "idea" && !over && button("edit-idea", "Edit"),
+    host && p.status === "scheduled" && !over && button("edit-event", "Edit"),
+    mine && !over && button("hosts", coHosts(p).length ? "Co-hosts" : "Add co-hosts"),
     mine && (series && p.status === "scheduled" && !over ? `<button class="link-btn" data-action="dates" data-id="${esc(p.id)}">Cancel…</button>`
       : deleteButton(p, p.status === "idea" ? "Delete idea" : over ? "Delete event" : "Cancel event")),
+    host && !mine && `<button class="link-btn ${S.confirmStepDown === p.id ? "danger" : ""}" data-action="step-down" data-id="${esc(p.id)}">${S.confirmStepDown === p.id ? "Tap again to stop" : "Stop co-hosting"}</button>`,
     !mine && `<button class="link-btn ${S.confirmReport === p.id ? "danger" : ""}" data-action="report-plan" data-id="${esc(p.id)}">${reportWord(S.confirmReport === p.id)}</button>`
   ].filter(Boolean).join("");
   top.innerHTML = `<div class="hero-pic">${h.pic(p)}</div><h3>${esc(p.title)}</h3>${p.details ? `<p class="words">${esc(p.details)}</p>` : ""}
@@ -1629,7 +1664,7 @@ function drawMore() {
       ${series ? fact("loop", `${repeatLabel(p)}${p.status === "idea" ? ". Say you're in if you can come regularly." : ""}`) : ""}
       ${p.location ? fact("pin", esc(p.location)) : ""}
       ${fact(p.audience === "everyone" ? "all" : "lock", p.audience === "everyone" ? `Everyone${newSince(p).length ? ` who was in the club when ${mine ? "you" : "they"} posted it` : ""} can see this` : `Only ${esc(listText(meFirst(p.visibleTo.filter((u) => S.members[u])).map((u) => (u === S.user.uid ? "you" : nameOf(u)))))} can see this`)}</ul>
-    <p class="hint">Posted by ${mine ? "you" : esc(nameOf(p.createdBy))} ${timeAgo(p.createdAt)}</p>
+    <p class="hint">Posted by ${mine ? "you" : esc(nameOf(p.createdBy))} ${timeAgo(p.createdAt)}${coHosts(p).length ? `. Co-host${coHosts(p).length > 1 ? "s" : ""}: ${esc(listText(meFirst(coHosts(p)).map((u) => (u === S.user.uid ? "you" : nameOf(u)))))}` : ""}</p>
     <div class="ppl">${people.map((u) => `<span class="${p.status === "scheduled" && skips(p, u) ? "skipping" : ""}">${face(u)}${esc(nameOf(u))}${p.status === "scheduled" && skips(p, u) ? "<small>skipping the next one</small>" : ""}</span>`).join("") || `<p class="hint">No one's in yet.</p>`}</div>
     ${cant.length ? `<p class="hint">Can't make it: ${esc(cant.map(nameOf).join(", "))}</p>` : ""}
     ${act}${tools ? `<div class="tools">${tools}</div>` : ""}`;
@@ -1713,7 +1748,7 @@ function renderDatesSheet() {
   const p = findPlan(datesPlanId);
   if (!p) return sheet.close();
   const uid = S.user.uid;
-  const mine = p.createdBy === uid;
+  const mine = isMine(p);
   const going = p.interested.includes(uid);
   const mySkips = p.skips?.[uid] || [];
   const btn = (action, at, label) => `<button type="button" class="small-btn" data-sheet="${action}" data-val="${at}">${label}</button>`;
@@ -1726,7 +1761,7 @@ function renderDatesSheet() {
         const n = p.interested.filter((u) => !(p.skips?.[u] || []).includes(at)).length;
         return `<div class="date-line"><div class="${off ? "off" : ""}"><b>${fmtDay(at)}</b><br><small class="hint">${off ? "Cancelled" : `${fmtTime(at)} · ${n} going`}</small></div>
           <div class="date-btns">${going && !off ? btn("skip", at, mySkips.includes(at) ? "✓ Skipping" : "Skip") : ""}
-          ${mine ? btn("cancel-date", at, off ? "Put back" : "Cancel date") : ""}</div></div>`;
+          ${isHost(p) ? btn("cancel-date", at, off ? "Put back" : "Cancel date") : ""}</div></div>`;
       }).join("")}
       ${mine ? `<button type="button" class="link-btn ${endingSeries ? "danger" : ""}" data-sheet="end-series">${endingSeries ? "Tap again to end the whole series" : "End the whole series"}</button>` : ""}
     </div>`;
@@ -1779,7 +1814,7 @@ function renderInstallSheet() {
 
 const SHEETS = {
   post: renderPostSheet, event: renderEventSheet, idea: renderIdeaSheet, plan: renderPlanSheet, revive: renderReviveSheet, dates: renderDatesSheet, day: renderDaySheet,
-  more: renderMoreSheet, talk: renderTalkSheet, wall: renderWallSheet, looks: renderLooksSheet, profile: renderProfileSheet, people: renderPeopleSheet, suggest: renderSuggestSheet, install: renderInstallSheet
+  hosts: renderHostsSheet, more: renderMoreSheet, talk: renderTalkSheet, wall: renderWallSheet, looks: renderLooksSheet, profile: renderProfileSheet, people: renderPeopleSheet, suggest: renderSuggestSheet, install: renderInstallSheet
 };
 function openSheet(kind) {
   if (!["more", "talk"].includes(kind)) stopTalk();
@@ -1826,10 +1861,16 @@ sheet.addEventListener("click", async (e) => {
     case "set-look": useLook(val); render(); rerenderSheet(); break;
     case "audience": d.audience = val; rerenderSheet(); break;
     case "person": d.picked.has(val) ? d.picked.delete(val) : d.picked.add(val); rerenderSheet(); break;
+    case "host":
+      if (d.hosts.has(val)) d.hosts.delete(val);
+      else if (d.hosts.size < MAX_HOSTS) d.hosts.add(val);
+      else toast(`Up to ${MAX_HOSTS} co-hosts`);
+      rerenderSheet();
+      break;
     case "group": {
       const g = S.groups.find((x) => x.id === val);
       if (!g) break;
-      const ids = g.memberIds.filter((u) => S.members[u] && u !== S.user.uid);
+      const ids = g.memberIds.filter((u) => S.members[u] && u !== S.user.uid && !d.hosts.has(u));
       const all = ids.every((u) => d.picked.has(u));
       ids.forEach((u) => (all ? d.picked.delete(u) : d.picked.add(u)));
       rerenderSheet();
@@ -1985,6 +2026,12 @@ sheet.addEventListener("submit", async (e) => {
   if (sheetKind === "post") return sendPost(btn);
   if (sheetKind === "idea") return saveIdea(btn);
 
+  if (sheetKind === "hosts") {
+    btn.disabled = true;
+    try { await api.setHosts(hostsDraft.planId, [...hostsDraft.hosts]); sheet.close(); toast("Co-hosts saved"); }
+    catch (ex) { sheetError(friendlyError(ex)); btn.disabled = false; }
+  }
+
   if (sheetKind === "revive") {
     const { error, ...time } = readWhen(reviveDraft);
     if (error) return sheetError(error);
@@ -2002,7 +2049,7 @@ sheet.addEventListener("submit", async (e) => {
     const title = d.title.trim();
     if (!title) return sheetError("Give your event a short title.");
     if (!d.value) return sheetError("Add a date and time.");
-    if (d.audience === "people" && !d.picked.size) return sheetError("Pick at least one person, or choose Everyone.");
+    if (d.audience === "people" && !d.picked.size && !d.hosts.size) return sheetError("Pick at least one person, or choose Everyone.");
     // Only a new time has to be in the future, so you can still fix details once an event has started.
     const sameTime = d.value === d.originalValue;
     // A series keeps its first date unless its time or rhythm changed.
@@ -2108,6 +2155,13 @@ async function onAction(e) {
     }
     case "edit-idea": if (p) { ideaDraft = ideaDraftFrom(p); openSheet("idea"); } break;
     case "edit-event": if (p) { eventDraft = eventDraftFrom(p); openSheet("event"); } break;
+    case "hosts": if (p) { hostsDraft = { planId: id, hosts: new Set(coHosts(p)) }; openSheet("hosts"); } break;
+    case "step-down":
+      if (S.confirmStepDown !== id) { S.confirmStepDown = id; drawMore(); break; }
+      S.confirmStepDown = null;
+      try { await api.stepDown(S.user.uid, id); toast("You're not a co-host any more"); } catch (ex) { toast(friendlyError(ex)); }
+      drawMore();
+      break;
     case "plan-it":
       planDraft = { planId: id, options: [blankOption()], location: p?.location || "", durationMins: 120 };
       if (ideaDate(p?.when)) {   // start from the date on the idea

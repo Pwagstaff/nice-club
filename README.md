@@ -15,6 +15,7 @@ A small app for a friend group: post an idea → friends tap **I'm in** → pick
 - **Post an event** directly when the plan is already set, with the same choice of who sees it
 - **Edit an idea** you posted: name, how many people it takes, details, time, place, repeat, picture, and who's invited. Anyone who already said they're in gets a notification saying what changed
 - **Edit an event** you posted: title, time, place, details, and who's invited. Anyone you un-invite is taken off the "going" list and stops seeing it.
+- **Co-hosts:** whoever posts an idea or event can choose up to 10 co-hosts, in Post or later. Co-hosts can edit it, pick the time, change who's invited, cancel single dates and bring an old idea back. They hear about changes and comments. Only the poster can delete it, end a series or choose co-hosts, and a co-host can stop any time
 - **Pictures** (optional): each post gets a drawing guessed from its name, or the poster chooses one or adds a photo
 - **Two-week calendar** on the Events tab. Tap a day to open what's on it
 - **Events tab:** polls and upcoming events, in date order, filtered by All (going or not answered), I'm going, or Not going. Saying "Not going" never removes access. Past events load only when someone taps "See past events", which keeps database use low.
@@ -63,6 +64,7 @@ plans/{planId}                   { title, details, when, minPeople,
                                    visibleTo: [uids]  (everyone who can see it; for "everyone", the members at the time),
                                    status: "idea" | "polling" | "scheduled",
                                    createdBy, createdAt, interested: [uids], declined: [uids],
+                                   hosts: [uids] (co-hosts, not the poster), editedBy: uid (who made the last change, once there are co-hosts),
                                    options: [{ id, startAt }], votes: { uid: [optionIds] },
                                    startAt, durationMins, location,
                                    pic: a drawing's name (looks.js) or a small JPEG data URL,
@@ -86,7 +88,7 @@ An idea's `when` is a rough phrase ("This month") or a picked date ("2027-01-16"
 
 Known prototype limits:
 - An idea for "Choose people" keeps the list it was posted with. Adding someone to a saved group later doesn't add them to ideas you already posted.
-- Only the poster can edit, pick the time, cancel, or delete. Editing covers ideas and scheduled events, not polls yet.
+- Editing covers ideas and scheduled events, not polls yet.
 - Calendar entries are copies. If an event's time changes later, people need to re-add it.
 
 ## Later ideas (not built)

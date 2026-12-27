@@ -43,37 +43,49 @@ export function planMessages(planId, before, after, members, now = Date.now()) {
     if (!p) return [];
     return members ? p.visibleTo.filter((u) => members.has(u)) : p.visibleTo;
   };
-  const notPoster = (uids) => uids.filter((u) => u !== plan.createdBy);
-  const poster = members?.get(plan.createdBy) || "Someone";
+  const nameOf = (uid) => members?.get(uid) || "Someone";
+  const poster = nameOf(plan.createdBy);
+  // Whoever made this change: the poster, or a co-host.
+  const editor = (before && after?.editedBy) || plan.createdBy;
+  const hosts = (p) => p?.hosts || [];
+  const notEditor = (uids) => uids.filter((u) => u !== editor);
   const out = [];
   const add = (to, title, body) => { if (to.length) out.push({ to, title, body, planId }); };
 
   if (!after) {
     if (before.status === "polling" || (before.status === "scheduled" && (repeats(before) ? !before.until : before.startAt > now))) {
-      add(notPoster(before.interested), `Cancelled: ${plan.title}`, `${poster} called this one off.`);
+      add(notEditor([...new Set([...before.interested, ...hosts(before)])]), `Cancelled: ${plan.title}`, `${poster} called this one off.`);
     }
     return out;
   }
 
   // Newly invited: everyone on a new post, or people added by an edit.
   const hadIt = new Set(audience(before));
-  const invited = notPoster(audience(after)).filter((u) => !hadIt.has(u));
+  const invited = audience(after).filter((u) => u !== plan.createdBy && u !== editor && !hadIt.has(u));
   const over = after.status === "scheduled"
     && (repeats(after) ? !!after.until : after.startAt + (after.durationMins || 0) * 60000 < now);
   if (!over) {
-    if (after.status === "idea") add(invited, `New idea: ${after.title}`, `${poster} wants to know who's in${repeats(after) ? " regularly" : ""}. ${[ideaWhen(after.when), repeatLabel(after)].filter(Boolean).join(" · ")}`.trim());
-    if (after.status === "polling") add(invited, `You're invited: ${after.title}`, `${poster} is picking a time. Say if you're in and vote.`);
-    if (after.status === "scheduled") add(invited, `You're invited: ${after.title}`, `${poster} · ${timeAndPlace(after, now)}`);
+    const coHosts = notEditor(hosts(after)).filter((u) => !hosts(before).includes(u));
+    add(coHosts, `You're co-hosting: ${after.title}`, `${poster} made you a co-host. You can edit it, pick the time and invite people.`);
+    const guests = invited.filter((u) => !coHosts.includes(u));
+    if (after.status === "idea") add(guests, `New idea: ${after.title}`, `${poster} wants to know who's in${repeats(after) ? " regularly" : ""}. ${[ideaWhen(after.when), repeatLabel(after)].filter(Boolean).join(" · ")}`.trim());
+    if (after.status === "polling") add(guests, `You're invited: ${after.title}`, `${poster} is picking a time. Say if you're in and vote.`);
+    if (after.status === "scheduled") add(guests, `You're invited: ${after.title}`, `${poster} · ${timeAndPlace(after, now)}`);
+  }
+  // A co-host stopped by themselves. (Someone removed from the club isn't in members.)
+  if (editor !== plan.createdBy && hosts(before).includes(editor) && !hosts(after).includes(editor) && (!members || members.has(editor))) {
+    add([plan.createdBy], `${nameOf(editor)} stopped co-hosting`, `${after.title} is still on your list.`);
   }
   if (before && repeats(after) && after.until && !before.until) {
-    add(notPoster(after.interested), `Ended: ${after.title}`, `${poster} ended this series. Thanks for being part of it!`);
+    add(notEditor([...new Set([...after.interested, ...hosts(after)])]), `Ended: ${after.title}`, `${poster} ended this series. Thanks for being part of it!`);
   }
   if (!before || over) return out;
 
-  // Changes, for people who said they're in. Saying "Not going" takes you off this list.
-  const going = notPoster(after.interested).filter((u) => !invited.includes(u));
+  // Changes, for people who said they're in, and always for the hosts. For anyone
+  // else, saying "Not going" takes you off this list.
+  const going = notEditor([...new Set([plan.createdBy, ...hosts(after), ...after.interested])]).filter((u) => !invited.includes(u));
   if (before.status !== after.status) {
-    if (after.status === "polling") add(going, `Pick a time: ${after.title}`, `${poster} sent a poll. Tap to vote.`);
+    if (after.status === "polling") add(going, `Pick a time: ${after.title}`, `${nameOf(editor)} sent a poll. Tap to vote.`);
     if (after.status === "scheduled") add(going, `It's on: ${after.title}`, timeAndPlace(after, now));
   } else if (after.status === "scheduled") {
     // Single dates of a series, called off or put back.
@@ -81,24 +93,24 @@ export function planMessages(planId, before, after, members, now = Date.now()) {
     for (const at of changed(after, before)) {
       const next = nextDate(after, now);
       add(going.filter((u) => !skipping(after, u, at)), `Not this time: ${after.title}`,
-        `${poster} cancelled ${fmt(at, { weekday: "short", month: "short", day: "numeric" })}.${next ? ` Next one: ${fmtWhen(next)}` : ""}`);
+        `${nameOf(editor)} cancelled ${fmt(at, { weekday: "short", month: "short", day: "numeric" })}.${next ? ` Next one: ${fmtWhen(next)}` : ""}`);
     }
     for (const at of changed(before, after)) add(going.filter((u) => !skipping(after, u, at)), `Back on: ${after.title}`, fmtWhen(at));
     if (before.startAt !== after.startAt || (before.repeat || "none") !== (after.repeat || "none")) add(going, `New time: ${after.title}`, timeAndPlace(after, now));
     else if ((before.location || "") !== (after.location || "")) add(going, `New place: ${after.title}`, timeAndPlace(after, now));
     else if (["title", "details", "durationMins"].some((k) => before[k] !== after[k])) {
-      add(going, `Updated: ${after.title}`, `${poster} changed the details. ${timeAndPlace(after, now)}`);
+      add(going, `Updated: ${after.title}`, `${nameOf(editor)} changed the details. ${timeAndPlace(after, now)}`);
     }
   } else if (after.status === "idea") {
     const back = before.activeUntil < now && after.activeUntil > now;
     const changes = ideaChanges(before, after);
     if (back) add(going, `Back on the list: ${after.title}`, `${ideaWhen(after.when)}. Still in?`);
-    else if (changes.length) add(going, `Idea changed: ${after.title}`, `${poster} changed ${changes.join(", ").replace(/, ([^,]*)$/, " and $1")}. Still in?`);
+    else if (changes.length) add(going, `Idea changed: ${after.title}`, `${nameOf(editor)} changed ${changes.join(", ").replace(/, ([^,]*)$/, " and $1")}. Still in?`);
   }
   return out;
 }
 
-// A new comment: tells whoever posted the idea, event or wall post, and whoever
+// A new comment: tells whoever posted the idea, event or wall post, its co-hosts, and whoever
 // is being answered. kind: "plans", "album" or "wall". answered: the comment replied to, if any.
 export function commentMessages(kind, id, post, comment, answered, members) {
   if (!post) return [];
@@ -114,6 +126,7 @@ export function commentMessages(kind, id, post, comment, answered, members) {
   };
   add(answered?.by, `${name} replied to you ${about}`);
   add(poster, kind === "wall" ? `${name} replied to your wall post` : `${name} commented ${about}`);
+  if (kind === "plans") (post.hosts || []).forEach((uid) => add(uid, `${name} commented ${about}`));
   return out;
 }
 
@@ -201,7 +214,7 @@ export async function hourly(db, messaging, now) {
       const p = d.data();
       if (p.status !== "idea") continue;
       await send(db, messaging, [{
-        to: [p.createdBy], planId: d.id,
+        to: [p.createdBy, ...(p.hosts || [])], planId: d.id,
         title: `Sorry, “${p.title}” didn't work out this time`,
         body: "Want to pick a new date or bring it back? Tap here."
       }]);

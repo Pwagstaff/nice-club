@@ -14,8 +14,9 @@ rules_version = '2';
 //    posted: people who join later don't see it unless the poster adds them.
 //  • Each person's saved groups are private to them.
 //  • People can only change their own things (their "I'm in", their votes,
-//    their name). Only the person who posted an idea or event can edit,
-//    schedule, or delete it, or change who it's for.
+//    their name). Whoever posted an idea or event, and the co-hosts they choose,
+//    can edit it, schedule it, or change who it's for. Only the poster can delete
+//    it, end a series, or choose co-hosts. A co-host can stop being one.
 //  • Comments can be read and added by everyone who can see the idea, event,
 //    or wall post they're on. The writer can delete them, and so can whoever
 //    posted the thing they're on.
@@ -222,8 +223,22 @@ service cloud.firestore {
       function isCreator() {
         return resource.data.createdBy == request.auth.uid;
       }
-      function onlyChanged(keys) {
-        return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys);
+      function isHost() {
+        return isCreator() || request.auth.uid in resource.data.get('hosts', []);
+      }
+      // editedBy is who made the last change, for the notification about it.
+      // Nobody can put someone else's name there. Without it, it was the poster.
+      function signedByMe() {
+        return request.resource.data.get('editedBy', resource.data.createdBy) == request.auth.uid;
+      }
+      // Whoever hosts it can always see it.
+      function validHosts(d) {
+        let hosts = d.get('hosts', []);
+        return hosts is list && hosts.size() <= 10
+          && hosts.toSet().size() == hosts.size()
+          && !(d.createdBy in hosts)
+          && d.createdBy in d.visibleTo
+          && d.visibleTo.hasAll(hosts);
       }
       // "I'm in", "Not going", or no answer: only ever your own.
       function onlyMeChanged(before, after) {
@@ -315,6 +330,7 @@ service cloud.firestore {
 
       allow create: if isMember()
         && validPost(request.resource.data)
+        && validHosts(request.resource.data)
         && validPic(request.resource.data)
         && validPlace(request.resource.data)
         && validRepeat(request.resource.data)
@@ -326,48 +342,60 @@ service cloud.firestore {
           // An idea
           (request.resource.data.status == 'idea'
             && request.resource.data.keys().hasOnly(['title', 'details', 'when', 'minPeople', 'status',
-                 'createdBy', 'createdAt', 'interested', 'audience', 'visibleTo', 'activeUntil', 'repeat', 'pic', 'location']))
+                 'createdBy', 'createdAt', 'interested', 'audience', 'visibleTo', 'activeUntil', 'repeat', 'pic', 'location', 'hosts']))
           // Dates to vote on
           || (request.resource.data.status == 'polling'
             && request.resource.data.keys().hasOnly(['title', 'details', 'when', 'minPeople', 'status',
                  'createdBy', 'createdAt', 'interested', 'audience', 'visibleTo', 'activeUntil', 'pic',
-                 'options', 'votes', 'durationMins', 'location'])
+                 'options', 'votes', 'durationMins', 'location', 'hosts'])
             && validPoll(request.resource.data))
           // An event with a set time
           || (request.resource.data.status == 'scheduled'
             && request.resource.data.keys().hasOnly(['title', 'details', 'when', 'minPeople', 'status',
                  'createdBy', 'createdAt', 'interested', 'audience', 'visibleTo',
-                 'startAt', 'durationMins', 'location', 'activeUntil', 'repeat', 'pic'])
+                 'startAt', 'durationMins', 'location', 'activeUntil', 'repeat', 'pic', 'hosts'])
             && validEvent(request.resource.data))
         );
 
-      allow update: if isMember() && canSee(resource.data) && (
+      // changed: the fields this update touches. Worked out once, because Firebase
+      // refuses any request that takes more than 1000 steps to check.
+      function validUpdate(changed) {
         // Answering: anyone who can see it, only for themselves.
-        (onlyChanged(['interested', 'declined']) && answering())
+        return (changed.hasOnly(['interested', 'declined']) && answering())
         // Voting on poll times: only your own votes.
-        || (onlyChanged(['votes']) && votingOnlyForMe())
+        || (changed.hasOnly(['votes']) && votingOnlyForMe())
         // "This is nice" on the album: only your own.
-        || (onlyChanged(['nice']) && resource.data.status == 'scheduled'
+        || (changed.hasOnly(['nice']) && resource.data.status == 'scheduled'
             && onlyMeChanged(resource.data.get('nice', []), request.resource.data.nice))
         // Skipping one date of a repeating event: only for yourself.
-        || (onlyChanged(['skips']) && skippingOnlyForMe())
-        // The creator plans it: sets times, location, length, locks a time.
-        || (isCreator()
-            && onlyChanged(['status', 'options', 'votes', 'startAt', 'durationMins', 'location', 'activeUntil'])
+        || (changed.hasOnly(['skips']) && skippingOnlyForMe())
+        // A co-host stops being one.
+        || (changed.hasOnly(['hosts', 'editedBy']) && signedByMe()
+            && request.auth.uid in resource.data.get('hosts', [])
+            && !(request.auth.uid in request.resource.data.hosts)
+            && onlyMeChanged(resource.data.hosts, request.resource.data.hosts))
+        // A host plans it: sets times, location, length, locks a time.
+        || (isHost() && signedByMe()
+            && changed.hasOnly(['editedBy', 'status', 'options', 'votes', 'startAt', 'durationMins', 'location', 'activeUntil'])
             && validActiveUntil(request.resource.data)
             && request.resource.data.status in ['idea', 'polling', 'scheduled', 'done'])
-        // The creator edits it: details, time, place, and who it's for.
-        || (isCreator()
-            && onlyChanged(['title', 'details', 'when', 'minPeople', 'startAt', 'durationMins', 'location',
+        // A host edits it: details, time, place, and who it's for. Only the
+        // creator ends a series or chooses co-hosts.
+        || (isHost() && signedByMe()
+            && (isCreator() || !changed.hasAny(['hosts', 'until']))
+            && changed.hasOnly(['editedBy', 'hosts', 'title', 'details', 'when', 'minPeople', 'startAt', 'durationMins', 'location',
                  'audience', 'visibleTo', 'interested', 'activeUntil',
                  'repeat', 'skipDates', 'until', 'pic'])
             && validPost(request.resource.data)
+            && validHosts(request.resource.data)
             && validPic(request.resource.data)
             && validRepeat(request.resource.data)
             && validActiveUntil(request.resource.data)
             && (request.resource.data.status != 'scheduled' || validEvent(request.resource.data))
-            && onlyDropsUninvited())
-      );
+            && onlyDropsUninvited());
+      }
+      allow update: if isMember() && canSee(resource.data)
+        && validUpdate(request.resource.data.diff(resource.data).affectedKeys());
 
       allow delete: if isMember() && isCreator();
 

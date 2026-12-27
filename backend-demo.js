@@ -38,7 +38,7 @@ function seed() {
         createdBy: "m1", createdAt: now - 5 * h, interested: ["m1", "m3", "m4"], comments: 3 },
       { id: "p2", title: "Board game night", details: "I'll bring Wingspan and snacks. Anyone want to host?",
         when: "This weekend", minPeople: 3, status: "idea", audience: "everyone", visibleTo: [...CLUB],
-        createdBy: "m2", createdAt: now - 26 * h, interested: ["m2", "m5", "m1"] },
+        createdBy: "m2", createdAt: now - 26 * h, interested: ["m2", "m5", "m1"], hosts: ["me"] },
       { id: "p3", title: "Taco crawl on Alberta St", details: "",
         when: "Sometime", minPeople: 4, status: "idea", audience: "everyone", visibleTo: [...CLUB],
         createdBy: "m5", createdAt: now - 3 * 24 * h, interested: ["m5"] },
@@ -209,9 +209,9 @@ export function createBackend() {
       return { plans: copy(state.plans.filter((p) => canSee(p, uid) && isPast(p))), next: null };
     },
     async upgradeMyPlans() {},
-    async createPlan(uid, { title, details, when, activeUntil, minPeople, audience, visibleTo, repeat, location, pic }) {
+    async createPlan(uid, { title, details, when, activeUntil, minPeople, audience, visibleTo, repeat, location, pic, hosts }) {
       await wait();
-      state.plans.push({ id: "p" + Date.now(), title, details, when, activeUntil, minPeople, audience, visibleTo, repeat, location, pic,
+      state.plans.push({ id: "p" + Date.now(), title, details, when, activeUntil, minPeople, audience, visibleTo, repeat, location, pic, hosts,
         status: "idea", createdBy: uid, createdAt: Date.now(), interested: [uid] });
       emit();
     },
@@ -222,9 +222,11 @@ export function createBackend() {
       emit();
     },
     async reviveIdea(planId, { when, activeUntil }) { Object.assign(plan(planId), { when, activeUntil }); emit(); },
-    async createEvent(uid, { title, details, startAt, durationMins, location, audience, visibleTo, repeat, pic }) {
+    async setHosts(planId, hosts) { const p = plan(planId); p.hosts = hosts; p.visibleTo = [...new Set([...p.visibleTo, ...hosts])]; emit(); },
+    async stepDown(uid, planId) { const p = plan(planId); p.hosts = p.hosts.filter((u) => u !== uid); emit(); },
+    async createEvent(uid, { title, details, startAt, durationMins, location, audience, visibleTo, repeat, pic, hosts }) {
       await wait();
-      state.plans.push({ id: "p" + Date.now(), title, details, when: "", minPeople: 2, audience, visibleTo, repeat, pic,
+      state.plans.push({ id: "p" + Date.now(), title, details, when: "", minPeople: 2, audience, visibleTo, repeat, pic, hosts,
         status: "scheduled", startAt, durationMins, location, options: [], votes: {},
         createdBy: uid, createdAt: Date.now(), interested: [uid] });
       emit();

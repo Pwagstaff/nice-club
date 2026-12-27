@@ -87,9 +87,9 @@ export const memberRemoved = onDocumentDeleted("members/{uid}", async (event) =>
   await Promise.all(["devices", "reminders"].map((name) => db.recursiveDelete(member.collection(name))));
   // Take them off guest lists for what's coming up. Things they posted stay.
   const now = Date.now(), plans = db.collection("plans");
-  for (const list of ["interested", "visibleTo"]) {
+  for (const list of ["interested", "visibleTo", "hosts"]) {
     const found = await plans.where(list, "array-contains", uid).get();
-    await Promise.all(found.docs.filter((d) => d.get("createdBy") !== uid && (list === "interested" || d.get("audience") === "people") && !(d.get("activeUntil") < now))
+    await Promise.all(found.docs.filter((d) => d.get("createdBy") !== uid && (list !== "visibleTo" || d.get("audience") === "people") && !(d.get("activeUntil") < now))
       .map((d) => d.ref.update({ [list]: FieldValue.arrayRemove(uid) })));
   }
 });
