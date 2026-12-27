@@ -39,8 +39,14 @@ export function createBackend(config, pushKey) {
   const toMillis = (ts) => (ts && typeof ts.toMillis === "function" ? ts.toMillis() : Date.now());
   const planFrom = (d) => {
     const data = d.data({ serverTimestamps: "estimate" });
+    if (data.hosts?.length || data.editedBy) shared.add(d.id);
     return { id: d.id, ...data, createdAt: toMillis(data.createdAt) };
   };
+  // Changes that only hosts can make. Once a plan has had co-hosts, each one says
+  // who made it, so the notification names the right person and skips them.
+  const shared = new Set();
+  const edit = (planId, data) => updateDoc(doc(db, "plans", planId),
+    shared.has(planId) ? { ...data, editedBy: auth.currentUser.uid } : data);
   const plansCol = collection(db, "plans");
   const wallCol = collection(db, "wall");
   const wordsFrom = (d) => {
@@ -238,47 +244,54 @@ export function createBackend(config, pushKey) {
       const old = s.docs.map(planFrom).filter((p) => p.createdBy === uid
         && (!p.activeUntil || (p.status === "idea" && p.activeUntil === OPEN)));
       for (const p of old) {
-        await updateDoc(doc(db, "plans", p.id), {
+        await edit(p.id, {
           activeUntil: p.status === "scheduled" ? endsAt(p.startAt, p.durationMins, p.repeat)
             : p.status === "idea" ? ideaEnd(p) : OPEN
         });
       }
     },
-    async createPlan(uid, { title, details, when, activeUntil, minPeople, audience, visibleTo, repeat, location, pic }) {
+    async createPlan(uid, { title, details, when, activeUntil, minPeople, audience, visibleTo, repeat, location, pic, hosts }) {
       await addDoc(plansCol, {
         title, details, when, minPeople, audience, visibleTo, location, pic,
         status: "idea", activeUntil, ...(isSeries(repeat) ? { repeat } : {}),
-        createdBy: uid,
+        createdBy: uid, ...(hosts.length ? { hosts } : {}),
         createdAt: serverTimestamp(),
         interested: [uid]
       });
     },
     // Dates to vote on. The poster can make all of them.
-    async createPoll(uid, { title, details, options, durationMins, location, audience, visibleTo, pic }) {
+    async createPoll(uid, { title, details, options, durationMins, location, audience, visibleTo, pic, hosts }) {
       await addDoc(plansCol, {
         title, details, options, durationMins, location, audience, visibleTo, pic,
         when: "", minPeople: 2,
         status: "polling", activeUntil: OPEN, votes: { [uid]: options.map((o) => o.id) },
-        createdBy: uid,
+        createdBy: uid, ...(hosts.length ? { hosts } : {}),
         createdAt: serverTimestamp(),
         interested: [uid]
       });
     },
     // Give an old idea a new "when".
     async reviveIdea(planId, { when, activeUntil }) {
-      await updateDoc(doc(db, "plans", planId), { when, activeUntil });
+      await edit(planId, { when, activeUntil });
+    },
+    // Co-hosts are always invited too.
+    async setHosts(planId, hosts) {
+      await edit(planId, { hosts, ...(hosts.length ? { visibleTo: arrayUnion(...hosts) } : {}) });
+    },
+    async stepDown(uid, planId) {
+      await edit(planId, { hosts: arrayRemove(uid) });
     },
     // Share an "Everyone" post with people who joined after it was posted.
     async addPeople(planId, uids) {
-      await updateDoc(doc(db, "plans", planId), { visibleTo: arrayUnion(...uids) });
+      await edit(planId, { visibleTo: arrayUnion(...uids) });
     },
     // An event posted directly, without starting as an idea.
-    async createEvent(uid, { title, details, startAt, durationMins, location, audience, visibleTo, repeat, pic }) {
+    async createEvent(uid, { title, details, startAt, durationMins, location, audience, visibleTo, repeat, pic, hosts }) {
       await addDoc(plansCol, {
         title, details, startAt, durationMins, location, audience, visibleTo, pic,
         when: "", minPeople: 2,
         status: "scheduled", activeUntil: endsAt(startAt, durationMins, repeat), ...(isSeries(repeat) ? { repeat } : {}),
-        createdBy: uid,
+        createdBy: uid, ...(hosts.length ? { hosts } : {}),
         createdAt: serverTimestamp(),
         interested: [uid]
       });
@@ -288,10 +301,10 @@ export function createBackend(config, pushKey) {
       const data = { title, details, startAt, durationMins, location, audience, visibleTo, ...(pic ? { pic } : {}),
         activeUntil: endsAt(startAt, durationMins, repeat), ...(repeat ? { repeat } : {}) };
       if (dropped.length) data.interested = arrayRemove(...dropped);
-      await updateDoc(doc(db, "plans", planId), data);
+      await edit(planId, data);
     },
     async editIdea(planId, changes, dropped) {
-      await updateDoc(doc(db, "plans", planId), { ...changes, ...(dropped.length ? { interested: arrayRemove(...dropped) } : {}) });
+      await edit(planId, { ...changes, ...(dropped.length ? { interested: arrayRemove(...dropped) } : {}) });
     },
     // answer: "going", "declined", or null for no answer. Declining never hides the plan.
     async setAnswer(uid, planId, answer) {
@@ -305,13 +318,13 @@ export function createBackend(config, pushKey) {
         ? { status: "scheduled", startAt: options[0].startAt, options: [], votes: {}, location, durationMins,
             activeUntil: endsAt(options[0].startAt, durationMins, repeat) }
         : { status: "polling", options, votes: {}, location, durationMins, activeUntil: OPEN };
-      await updateDoc(doc(db, "plans", planId), data);
+      await edit(planId, data);
     },
     async vote(uid, planId, optionIds) {
       await updateDoc(doc(db, "plans", planId), { [`votes.${uid}`]: optionIds });
     },
     async lockTime(planId, startAt, durationMins, repeat) {
-      await updateDoc(doc(db, "plans", planId), {
+      await edit(planId, {
         status: "scheduled", startAt, durationMins, activeUntil: endsAt(startAt, durationMins, repeat)
       });
     },
@@ -320,13 +333,13 @@ export function createBackend(config, pushKey) {
     async setSkips(uid, planId, dates) {
       await updateDoc(doc(db, "plans", planId), { [`skips.${uid}`]: dates });
     },
-    // The poster cancels single dates, or ends the series now and keeps its past.
+    // A host cancels single dates. Only the poster ends the series; its past stays.
     async cancelDates(planId, skipDates) {
-      await updateDoc(doc(db, "plans", planId), { skipDates });
+      await edit(planId, { skipDates });
     },
     async endSeries(planId) {
       const now = Date.now();
-      await updateDoc(doc(db, "plans", planId), { until: now, activeUntil: now });
+      await edit(planId, { until: now, activeUntil: now });
     },
     async deletePlan(planId) {
       const photos = await getDocs(collection(db, "plans", planId, "photos"));
