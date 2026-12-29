@@ -187,9 +187,10 @@ export const LOOKS = {
       if (others.length > shown.length) rows.push(`+${others.length - shown.length} more`);
       rows.push(h.signUp(p));
       while (rows.length < Math.min(p.minPeople, 8)) rows.push("");
+      // The list already has its own "I'm in" line, so the button is only for picking a time.
       return `<article class="sheet2" data-plan="${h.id(p)}">${h.open(p, `<div class="snap">${h.pic(p)}</div><div><h3>${h.esc(p.title)}</h3><small>${h.by(p)}</small></div>`)}
         <ol>${rows.map((r, i) => `<li class="${r.startsWith("<") ? "me" : ""}"><i>${i + 1}</i>${r}</li>`).join("")}</ol>
-        ${h.canPlan(p) ? h.ideaButton(p) : ""}<div class="sw"><p class="st">${h.status(p)}</p>${h.talk(p)}</div></article>`;
+        ${h.canPlan(p) && p.interested.includes(h.me()) ? h.ideaButton(p) : ""}<div class="sw"><p class="st">${h.status(p)}</p>${h.talk(p)}</div></article>`;
     },
     event: (p, h) => `<article class="tick2 ${p.interested.includes(h.me()) ? "torn" : ""}" data-plan="${h.id(p)}">${h.plate(p, "stub")}
       <div class="tb">${h.open(p, `<h3>${h.esc(p.title)}</h3><small>${h.where(p)}</small>${h.repeat(p)}`)}${h.faces(p)}${h.answers(p)}${h.talk(p)}</div></article>`,
