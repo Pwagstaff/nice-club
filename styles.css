@@ -3394,3 +3394,7 @@ html, body {
 .app #people-todo:empty {
   display: none;
 }
+
+.app .came {
+  padding: 4px 0 14px;
+}
