@@ -141,7 +141,8 @@ function meFirst(uids) {
 const visibleFor = (d, old) => (d.audience === "people" ? [...new Set([S.user.uid, ...(d.hosts || []), ...d.picked])]
   : old?.audience === "everyone" ? old.visibleTo : [...new Set([S.user.uid, ...(d.hosts || []), ...Object.keys(S.members)])]);
 // Members who joined after an "Everyone" post, so they don't see it.
-const newSince = (p) => (p.audience === "everyone" ? otherMembers().filter((m) => !p.visibleTo.includes(m.uid)) : []);
+const newSince = (p) => (p.audience === "everyone" ? notInvited(p) : []);
+const notInvited = (p) => otherMembers().filter((m) => !p.visibleTo.includes(m.uid));
 const otherMembers = () => Object.values(S.members)
   .filter((m) => m.uid !== S.user.uid)
   .sort((a, b) => a.name.localeCompare(b.name));
@@ -824,7 +825,7 @@ function albumView() {
   const likes = nice.length ? `${esc(namesText(meFirst(nice)))} ${nice.length === 1 && nice[0] !== S.user.uid ? "likes" : "like"} this album.` : "";
   return head(`<div><h3>${esc(p.title)}</h3><small>${dots(albumDay(p), onlySome(p))}</small></div>
       <button class="addp" data-action="add-photos" ${up ? "disabled" : ""}>${up ? `Adding ${up.done + 1} of ${up.total}…` : `${ICO.plus}Photos`}</button>`) + `
-    <div class="fs">${!loaded ? `<p class="empty">Loading…</p>` : photos.length
+    <div class="fs">${isHost(p) ? `<div class="came">${cameButton(p)}</div>` : ""}${!loaded ? `<p class="empty">Loading…</p>` : photos.length
       ? `<div class="grid">${photos.map((x, i) => `<button data-action="view-photo" data-photo="${esc(x.id)}"
           aria-label="Photo ${i + 1}, by ${esc(nameOf(x.by))}"><img class="sc" src="${esc(x.thumb)}" alt=""></button>`).join("")}</div>
         ${photos.length >= max ? `<button class="link-btn more" data-action="more-photos">See more</button>` : ""}`
@@ -1014,8 +1015,9 @@ let reviveDraft = null;   // for the "bring it back" sheet
 let eventDraft = null;    // for the "edit event" sheet
 let ideaDraft = null;     // for the "edit idea" sheet
 let hostsDraft = null;    // for the "co-hosts" sheet
+let cameDraft = null;     // for the "who else came?" sheet
 // What the open sheet is filling in.
-const openDraft = () => ({ event: eventDraft, idea: ideaDraft, revive: reviveDraft, hosts: hostsDraft })[sheetKind] || S.draft;
+const openDraft = () => ({ event: eventDraft, idea: ideaDraft, revive: reviveDraft, hosts: hostsDraft, came: cameDraft })[sheetKind] || S.draft;
 let dayShown = 0;         // for the list of one day's events
 
 const closeButton = `<button type="button" class="cl" data-sheet="close" aria-label="Close">${ICO.x}</button>`;
@@ -1071,6 +1073,26 @@ function renderHostsSheet() {
       ${added.length ? `<p class="hint"><b>${esc(namesText(added))}</b> will be invited too.</p>` : ""}
       <p class="error" id="sheet-error" hidden></p>
       <button class="btn" type="submit">Save</button>
+    </form>`;
+}
+
+// Someone showed up who wasn't invited: once an event has started, a host can
+// add them so they can see it and its photo album.
+const cameButton = (p) => (p.status === "scheduled" && started(p) && isHost(p)
+  ? `<button class="small-btn" data-action="who-came" data-id="${esc(p.id)}">${ICO.plus}Add someone who came</button>` : "");
+function renderCameSheet() {
+  // The event may be an old one that's only open because of a link, so keep a copy.
+  const { planId, plan, picked } = cameDraft, p = findPlan(planId) || plan, missing = notInvited(p);
+  sheet.innerHTML = `
+    <form class="sheet" id="came-form" novalidate>
+      ${sheetHead("Who else came?")}
+      <p class="hint">${missing.length ? `They'll be able to see <b>${esc(p.title)}</b>${PHOTOS_ON ? ", and see and add photos in its album" : ""}.` : `Everyone in the club can already see <b>${esc(p.title)}</b>${PHOTOS_ON ? " and its photos" : ""}.`}</p>
+      ${missing.length ? `<div class="field"><div class="chips people">${missing.map((m) =>
+        `<button type="button" data-sheet="person" data-val="${esc(m.uid)}" aria-pressed="${picked.has(m.uid)}">${face(m.uid)}${esc(m.name)}</button>`).join("")}</div>
+        <p class="hint">Don't see someone? If they were invited, they already have it, even if they said they couldn't come.</p></div>` : ""}
+      <p class="hint">Someone who isn't in the club has to join first. Then you can add them here. ${isOwner() ? `<button type="button" class="link-btn" data-sheet="people">Invite them to the club</button>` : ""}</p>
+      <p class="error" id="sheet-error" hidden></p>
+      ${missing.length ? `<button class="btn" type="submit">${picked.size ? `Add ${esc(listText([...picked].map(nameOf)))}` : "Add"}</button>` : ""}
     </form>`;
 }
 
@@ -1649,7 +1671,8 @@ function drawMore() {
   const tools = [
     series && p.status === "scheduled" && !over && button("dates", "See all dates"),
     p.status === "scheduled" && started(p) && photosButton(p),
-    host && newSince(p).length && button("add-new", newSince(p).length === 1 ? `Add ${esc(newSince(p)[0].name)}, who's new` : `Add ${newSince(p).length} new members`),
+    cameButton(p),
+    host && !(p.status === "scheduled" && started(p)) && newSince(p).length && button("add-new", newSince(p).length === 1 ? `Add ${esc(newSince(p)[0].name)}, who's new` : `Add ${newSince(p).length} new members`),
     host && p.status === "idea" && !over && !canPlan(p) && button("plan-it", "Pick a time now"),
     host && p.status === "idea" && !over && button("edit-idea", "Edit"),
     host && p.status === "scheduled" && !over && button("edit-event", "Edit"),
@@ -1814,7 +1837,7 @@ function renderInstallSheet() {
 
 const SHEETS = {
   post: renderPostSheet, event: renderEventSheet, idea: renderIdeaSheet, plan: renderPlanSheet, revive: renderReviveSheet, dates: renderDatesSheet, day: renderDaySheet,
-  hosts: renderHostsSheet, more: renderMoreSheet, talk: renderTalkSheet, wall: renderWallSheet, looks: renderLooksSheet, profile: renderProfileSheet, people: renderPeopleSheet, suggest: renderSuggestSheet, install: renderInstallSheet
+  hosts: renderHostsSheet, came: renderCameSheet, more: renderMoreSheet, talk: renderTalkSheet, wall: renderWallSheet, looks: renderLooksSheet, profile: renderProfileSheet, people: renderPeopleSheet, suggest: renderSuggestSheet, install: renderInstallSheet
 };
 function openSheet(kind) {
   if (!["more", "talk"].includes(kind)) stopTalk();
@@ -2032,6 +2055,19 @@ sheet.addEventListener("submit", async (e) => {
     catch (ex) { sheetError(friendlyError(ex)); btn.disabled = false; }
   }
 
+  if (sheetKind === "came") {
+    const { planId, picked } = cameDraft, uids = [...picked];
+    if (!uids.length) return sheetError("Tap whoever came first.");
+    btn.disabled = true;
+    try {
+      await api.addPeople(planId, uids);
+      sheet.close();
+      toast(`${namesText(uids)} can see it now`);
+    } catch (ex) { sheetError(friendlyError(ex)); btn.disabled = false; return; }
+    // Past events aren't live, so fetch the new guest list.
+    try { const fresh = await api.getPlan(planId); if (fresh) freshen(fresh); } catch (ex) { /* it shows next time */ }
+  }
+
   if (sheetKind === "revive") {
     const { error, ...time } = readWhen(reviveDraft);
     if (error) return sheetError(error);
@@ -2156,6 +2192,7 @@ async function onAction(e) {
     case "edit-idea": if (p) { ideaDraft = ideaDraftFrom(p); openSheet("idea"); } break;
     case "edit-event": if (p) { eventDraft = eventDraftFrom(p); openSheet("event"); } break;
     case "hosts": if (p) { hostsDraft = { planId: id, hosts: new Set(coHosts(p)) }; openSheet("hosts"); } break;
+    case "who-came": if (p) { cameDraft = { planId: id, plan: p, picked: new Set() }; openSheet("came"); } break;
     case "step-down":
       if (S.confirmStepDown !== id) { S.confirmStepDown = id; drawMore(); break; }
       S.confirmStepDown = null;

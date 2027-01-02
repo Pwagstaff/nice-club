@@ -16,6 +16,7 @@ A small app for a friend group: post an idea → friends tap **I'm in** → pick
 - **Edit an idea** you posted: name, how many people it takes, details, time, place, repeat, picture, and who's invited. Anyone who already said they're in gets a notification saying what changed
 - **Edit an event** you posted: title, time, place, details, and who's invited. Anyone you un-invite is taken off the "going" list and stops seeing it.
 - **Co-hosts:** whoever posts an idea or event can choose up to 10 co-hosts, in Post or later. Co-hosts can edit it, pick the time, change who's invited, cancel single dates and bring an old idea back. They hear about changes and comments. Only the poster can delete it, end a series or choose co-hosts, and a co-host can stop any time
+- **Add someone who came:** once an event has started, or any time after it's over, the poster or a co-host can add members who weren't invited, from the event or its album. They can then see it and use its photo album
 - **Pictures** (optional): each post gets a drawing guessed from its name, or the poster chooses one or adds a photo
 - **Two-week calendar** on the Events tab. Tap a day to open what's on it
 - **Events tab:** polls and upcoming events, in date order, filtered by All (going or not answered), I'm going, or Not going. Saying "Not going" never removes access. Past events load only when someone taps "See past events", which keeps database use low.
